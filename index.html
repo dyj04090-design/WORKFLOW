@@ -2,691 +2,184 @@
 <!--
 ================================================================================
 WORDFLOW — COMPLETE AI HANDOFF / MAINTENANCE SPEC
-Spec version: 2026-11-19.6
-App version carrying this spec: v84
+Spec version: 2026-12-02.1 · App version carrying this spec: v85
+Maintainer: Claude (Anthropic). Rewritten from the older GPT-era spec (v38–v84),
+keeping every rule that is still in force and dropping superseded ones.
+Detailed per-version notes live in WORDFLOW_PATCH_NOTES (script below).
+================================================================================
 
-PURPOSE
-This single HTML file is both the application and the canonical maintenance handoff.
-A future GPT / Claude / coding agent should read THIS BLOCK, WORDFLOW_RULES, and
-WORDFLOW_PATCH_NOTES before editing. Do not delete or silently shorten them.
+0. THE OWNER
+- Korean speaker learning natural, everyday AMERICAN English (free-talking focus).
+- Explain things to the owner in plain Korean, no jargon.
+- Clear data requests ("이 단어 추가해줘", "사진 바꿔줘") are executed right away:
+  READ live DB -> WRITE narrowly -> RE-READ and verify -> report. Do not ask
+  "할까요?" for a clear request; ask only when a required detail is truly missing.
+- Never report success before the DB write has been re-read and checked.
 
-A. FIRST 90 SECONDS — WHAT THIS APP IS
-A.1 Wordflow is a single-file browser vocabulary/review app. No build step is required.
-A.2 Durable browser keys:
-    - localStorage app state: wordflow_v1
-    - localStorage Supabase config: wordflow_supabase_config_v1
-    - IndexedDB wordflow_recovery_v67: bounded automatic recovery snapshots (up to 20)
-    - legacy localStorage wordflow_recovery_v59 migrates to IndexedDB only after verified durable write
-A.3 Cloud source of truth is Supabase table public.wordflow_state, one row per auth user:
-      user_id uuid primary key
-      payload jsonb  <-- WHOLE Wordflow state object
-      updated_at timestamptz
-      revision bigint  <-- server-managed compare-and-swap version
-A.4 External runtime dependencies:
-    - @supabase/supabase-js@2 via jsDelivr
-    - ts-fsrs@5.4.1/+esm via jsDelivr
-A.5 The browser client may contain ONLY a publishable/anon key. Never embed service_role,
-    secret keys, database passwords, or other privileged credentials in this HTML.
+1. WHAT THIS APP IS
+- One self-contained file: index.html (HTML + CSS + JS). No build step.
+- Repo: github.com/dyj04090-design/WORKFLOW, branch main, served by GitHub Pages
+  at https://dyj04090-design.github.io/WORKFLOW/ (path is case-sensitive).
+- CDN deps: @supabase/supabase-js@2, ts-fsrs@5.4.1 (+esm), Pretendard font.
+- The Supabase project URL + PUBLISHABLE key are built in (DEFAULT_CLOUD_CONFIG),
+  so a new device only needs email + password. A custom server can still be set
+  under 데이터 > 고급. Never put service_role/secret keys, DB passwords or tokens
+  in this public repo.
 
-B. SOURCE-OF-TRUTH / EDITING WORKFLOW
-B.1 If the user supplies the current HTML and asks for a patch, edit it and return the
-    FINISHED next-version HTML directly. Do NOT make the user run a separate upgrader,
-    patcher, converter, or manual merge unless the user explicitly asks for one.
-B.2 Before changing code, identify whether the request is:
-    DATA change    = vocabulary/sentence/image/content only -> normally NO app bump.
-    CODE change    = UI/schema/behavior/sync/scheduler code -> bump APP_VERSION.
-B.3 For a code version bump, update ALL THREE together:
-    (1) APP_VERSION, (2) this header/version history, (3) WORDFLOW_PATCH_NOTES.
-    Visible version labels must come from APP_VERSION; do not hard-code a second UI version.
-B.4 Preserve unknown JSON fields. Never rebuild an existing card/sentence by selecting
-    only fields the current code knows. Modify the existing object in place / Object.assign.
-B.5 Server-authoritative sync: browsers SELECT the latest state and submit only changed JSON
-    paths to wordflow_patch_v59 with expected_revision. Never restore whole-payload browser writes.
-    Direct browser INSERT/UPDATE/DELETE privileges are revoked. Unknown fields are preserved.
+2. SERVER DATA (Supabase, project agxzuzgqznslwzfeooul)
+- Table public.wordflow_state: user_id (PK), payload jsonb, revision bigint,
+  updated_at. RLS on: each user reads/updates only their own row.
+- Browsers never overwrite the whole payload. They send changed JSON paths to
+  RPC wordflow_patch_v59(expected_revision, ops); a stale revision is refused
+  (conflict -> reload server copy, keep the attempt in a local recovery copy).
+- Triggers: wordflow_archive_before_write keeps a private history copy on every
+  update/delete; trg_preserve_wordflow_card_images guards card images.
+- Other devices poll ONLY the revision number every 60 s (and on focus) and
+  download the payload only when it changed.
+- DIRECT DB WRITES (agent via Supabase connector):
+  * read first; change only the target objects; keep every other field,
+    including unknown ones;
+  * guard with `where revision = <value just read>` and set
+    revision = revision + 1, updated_at = now() so open devices pick it up;
+  * store REAL newlines, never the two characters "\n";
+  * re-query: target values, card count, due/reps/fsrs unchanged unless asked.
+- Content edits (words, sentences, images, notes) are DATA changes:
+  no app version bump, no HTML change, no deployment.
 
-C. STATE SHAPE — PRESERVE THESE ARRAYS/OBJECTS
-Top-level payload commonly contains:
-  cards[]            vocabulary cards
-  reviews[]          vocabulary review log
-  sentences[]        Korean->English sentence cards
-  sentenceReviews[]  sentence review log
-  learningItems[]    image-first browsing cards; NO FSRS
-  decks[]            vocabulary deck names (currently unified to English by default)
-  streak{}           lastDate/count
-  migrations{}       one-time migration flags
-  scheduler{}        FSRS metadata/config record
-  syncMeta{}         dirty/lastSyncedAt/userId
-Unknown future top-level fields must survive load/save/sync.
+3. PAYLOAD SHAPE (preserve all keys, including unknown future ones)
+  cards[]           vocabulary cards
+  reviews[]         vocabulary review log {cardId,date,rating,interval,...}
+  sentences[]       Korean -> English sentence cards
+  sentenceReviews[] sentence review log {sentenceId,date,rating,...}
+  learningItems[]   image-first browse cards for the 학습 tab (no FSRS)
+  decks[]           currently ["English"]
+  streak{lastDate,count}, migrations{}, scheduler{}, syncMeta{}
+Card fields: id, word, meaning, pronunciation (IPA), pronunciationRespelling
+  (한글 발음 가이드), deck, context (English examples), contextKo (Korean lines),
+  note, images[{url,sense,source,sourceUrl}], imageUrl/imageSense/imageSource/
+  imageSourceUrl (legacy mirror of images[0]), createdAt, due, reps, interval,
+  lapses, ease, fsrs{due,stability,difficulty,elapsed_days,scheduled_days,reps,
+  lapses,state,last_review,version:6}.
+Sentence fields: id, korean, answers[] (each may contain **highlight** marks),
+  note, createdAt, due, reps, interval, lapses, fsrs{...}.
+A new card starts as: reps 0, interval 0, lapses 0, ease 2.5, due = createdAt,
+  fsrs {state 0, reps 0, lapses 0, stability 0, difficulty 0, elapsed_days 0,
+  scheduled_days 0, last_review null, version 6, due = createdAt}.
 
-D. VOCABULARY CARD CONTENT RULES
-D.1 Add vocabulary/sentences ONLY when explicitly requested. A question/explanation alone
-    never authorizes a DB write.
-D.2 Default headword = natural dictionary/base form (lemma), unless user explicitly asks
-    for a particular inflection/plural such as claws, veins, arteries.
-D.3 Add IPA by default for ordinary words/short expressions.
-D.4 Meaning = concise Korean teaching meaning for the actual target sense(s).
-D.4b v76 KOREAN PRONUNCIATION CUE SUPERSEDES v75 — MANDATORY:
-     For ALL vocabulary cards newly authored after v76, keep pronunciation as IPA
-     and store a NATURAL HANGUL phonetic approximation of American English in
-     pronunciationRespelling. Do NOT use English-letter respelling anymore.
-     Show the Hangul reading directly under the original IPA in review/list/
-     detail; use the SAME preexisting property to avoid migration/new fields.
-     Example: consolidate /kənˈsɑːlədeɪt/ -> 컨살러데이트.
-     Prefer a compact, intelligible Hangul approximation without artificial
-     syllable breaks, translating neither meaning nor spelling mechanically.
-     Hangul cannot capture all English vowel, rhotic, stress and consonant
-     distinctions; IPA/TTS remain authoritative. If needed, explain tricky
-     sounds in note, not as another competing reading. Never auto-convert
-     previously stored pronunciationRespelling values or touch FSRS/reviews.
-     For this one explicit user test, update ONLY the six v75 cards from
-     2026-11-06: Communism, smirk, abandoned, comrade,
-     compromise / compromised, consolidate. Future requests may expand scope.
-D.4a v75 TWO-LINE PRONUNCIATION — MANDATORY: For all newly-authored vocabulary
-     cards, keep "pronunciation" as the normal IPA transcription, AND add
-     "pronunciationRespelling" as a separate English-letter phonetic respelling
-     (American English by default) that a learner can sound out. Use hyphens
-     between syllables and UPPERCASE the stressed syllable, e.g. simultaneously:
-     /ˌsaɪməlˈteɪniəsli/ followed by sye-muhl-TAY-nee-uhs-lee.
-     Do NOT substitute the respelling for IPA, or merely echo the word's
-     ordinary spelling. Spell the sound as accurately as normal English
-     respelling permits; some phonemes cannot be captured perfectly.
-     Render the respelling directly UNDER IPA in review and word list, and
-     include an editable separate field in the word add/edit modal.
-     The memo/example detail header may also show the second line.
-     Existing cards without this field remain valid and should NOT be
-     given invented automatic respellings. Never reset study/review state,
-     discard other fields or change speech-synthesis behavior.
-D.5 Default examples = 5 natural English examples. A useful user/source sentence should
-    be first when reasonable. English examples use REAL blank lines (\n\n). Korean
-    translations align one-per-example using REAL newlines. Never store visible "\\n".
-D.6 Notes are teacher notes: 품사, 한국어 체감/핵심 뉘앙스, register, patterns/collocations,
-    caution, and high-value related/contrasting forms. Explain native usage, not just gloss.
-D.6a v72 CORE NUANCE: Newly-authored vocabulary notes should use a dedicated
-     "핵심 뉘앙스:" paragraph; show the entire paragraph bold and +1pt relative
-     to surrounding note text in vocabulary review and memo detail screens.
-     Previously-authored "핵심:" paragraphs also receive this styling.
-     Preserve plaintext note content and all original card/FSRS/review fields.
-     Never store HTML or Markdown tags just to obtain the formatting.
-D.7 Duplicate check is case-insensitive. Enrich an existing card rather than duplicate it
-    unless user explicitly wants a separate card.
-D.8 Existing study state is user data. On edits preserve id, due, fsrs, reps, interval,
-    lapses, createdAt, review history, and ALL unknown/new fields.
-D.9 Current default vocabulary deck is "English".
-D.10 After direct DB writes touching notes/examples, verify literal backslash-n count = 0.
-D.11 EVERYDAY NATIVE USAGE — MANDATORY (2026-09-27 user instruction): When adding
-    examples, write 5 sentences that closely reflect how native speakers commonly use
-    the target word/expression in real everyday life. Prioritize frequent situations,
-    natural collocations, and conversational wording people would actually say.
-    Use natural contractions, questions, or replies where appropriate; vary practical
-    contexts without forcing rare senses. Avoid stiff textbook wording, contrived
-    scenarios, and sentences that merely demonstrate grammar. Respect the target's
-    actual register: for formal/specialist words use realistic contexts in that register,
-    without implying they are common casual slang. Keep the aligned Korean translations
-    equally natural. This governs future additions; do not rewrite existing cards unless
-    requested. 한국어 핵심: 원어민이 실생활에서 흔히 쓰는 상황·말투·단어 조합을 최대한 살린 예문 5개.
+4. WRITING A VOCABULARY CARD
+- Check duplicates case-insensitively first; enrich an existing card instead of
+  duplicating it.
+- word: the expression as natives say it. meaning: short Korean gloss.
+- pronunciation: American IPA. pronunciationRespelling: Hangul approximation
+  (e.g. consolidate -> 컨살러데이트).
+- context: FIVE natural, everyday American sentences — what people actually say
+  (contractions, questions, replies). Match the word's real register. If the
+  owner supplied a sentence, put it first. Separate examples with a BLANK line.
+- contextKo: five natural Korean translations, one per line, same order.
+- note (plain text, no HTML/Markdown), in this order where useful:
+    품사: ...
+    핵심 뉘앙스: one paragraph on how natives feel/use it (rendered bold, +1pt)
+    자주 쓰는 조합 / 패턴 (bulleted with "- ")
+    비슷한 표현과 차이 (common confusions)
+    주의 / 발음
+- deck "English". Owner preference: explain nuance, not just translation.
 
+5. SENTENCE CARDS
+- Review direction Korean -> English; several accepted answers allowed.
+- **double asterisks** mark the key span (rendered red).
+- Notes start directly with learning content (핵심 표현, patterns, nuance,
+  examples). NEVER add "[학습 주제]"/"[주제]" preambles or remarks about
+  preserving the source text.
 
-E. SENTENCE RULES
-E.1 Review direction is Korean -> English. Multiple accepted English answers are allowed.
-E.2 **double asterisks** mark the intended highlighted span; rendered highlight is RED.
-E.3 Vocabulary red highlighting was intentionally reverted in v32. Do not re-add it unless
-    explicitly requested. Sentence highlights stay red.
-E.4 Editing sentence text/notes must preserve existing scheduling state/history.
-E.5 SENTENCE NOTES — USER RULE v80: Never generate a "[학습 주제]",
-    "[학습주제]", or topic/overview preamble in sentence card notes.
-    Notes should start directly with useful learning material such as
-    "핵심 표현", patterns, nuances, examples, contrasts or cautions.
-    Avoid generic meta-comments about preserving source text or factual
-    verification unless explicitly requested as teaching material.
+6. IMAGES
+- Pick the picture a native speaker would think of first for THIS meaning.
+- Default: one existing, stable public image (Wikimedia Commons
+  Special:FilePath/...?width=1000, Pexels, Unsplash). Two images only when the
+  card teaches two clearly different meanings (calf = 종아리/송아지); max 3.
+- AI-generated images only when the owner explicitly asks. Generate once, host
+  that exact file durably (e.g. in this repo under assets/), store its URL.
+  Never store temporary/sandbox URLs or base64 in cards.
+- Body parts: a real photo where the part is obvious (marker/arrow welcome).
+- Each image gets a short Korean scene caption in images[].sense. Sources are
+  stored but not shown. Image work is a DB-only change.
 
-F. WORD IMAGE RULES — HIGH PRIORITY
-F.1 Choose the image a native English speaker is most likely to picture first for THIS
-    CARD'S TAUGHT SENSE. This outranks source prestige or prettiness.
-F.2 IMAGE SOURCE / GENERATION RULE — USER UPDATED IN v68:
-    DEFAULT: look up and reuse a suitable real, existing internet photograph/illustration
-    from a trustworthy stable public URL (e.g. Wikimedia Commons, Pexels). This is now
-    the required default even for abstract expressions. DO NOT autonomously call AI
-    image generation because a word seems abstract or difficult to illustrate.
-    Generate an AI image ONLY when the user makes a separate, explicit request to
-    generate one. If a prior user request already caused an image to be generated and
-    the user asks to insert it, reuse that EXACT existing file without generating anew.
-    Do not add new images at all if the user explicitly says 'no image'.
-F.3 DEFAULT IMAGE COUNT = 1. Add exactly ONE teaching image unless there is a strong reason
-    not to.
-F.4 POLYSEMY EXCEPTION = 2 by default when the taught meanings are highly distinct and a single
-    image would be misleading. Example: calf = 종아리 / 송아지. In such cases, add TWO clear,
-    highly intuitive images, normally one per distinct sense, unless the user explicitly wants a
-    different count. Use 3 images only when the user explicitly asks for 3, or when three
-    clearly separate taught senses genuinely need coverage.
-F.5 Do not fill cards with generic metaphorical stock images just to increase coverage.
-F.6 Legacy primary-image fields (still supported for compatibility):
-      imageUrl, imageSource, imageSourceUrl, imageSense
-    imageSource/imageSourceUrl may remain in old data but are no longer shown in the UI.
-F.7 v45+ canonical multi-image field (optional):
-      images: [
-        { url, source, sourceUrl, sense },
-        ...
-      ]
-    UI renders at most 3 unique valid http/https images. The legacy imageUrl is treated as
-    primary/fallback and is deduplicated against images[]. Duplicate URLs merge metadata so a
-    sense caption from images[] is not lost when the same URL is also imageUrl.
-F.8 v47 DISPLAY RULE: do NOT show image source/source URL in Wordflow UI. Under each image,
-    show only a short Korean scene-intent caption explaining what situation the image is meant
-    to depict. Store that caption in images[].sense (or imageSense for a legacy-only primary).
-F.9 v51+ EDITOR RULE: the vocabulary editor exposes three editable image slots. Slot 1 is the
-    representative/legacy primary; slots 2-3 are optional. Saving mirrors slot 1 to imageUrl /
-    imageSense and stores all non-empty unique slots in images[]. Existing card-level unknown
-    fields and FSRS state must still be preserved.
-F.10 v57 REVIEW IMAGE VISIBILITY — MANDATORY: vocabulary review images stay completely hidden
-     before answer reveal. Reveal the image gallery only together with the answer. Scene-intent
-     captions also remain hidden before reveal and become visible after reveal.
-F.11 Regardless of origin (existing web image or AI-generated image), the card must
-     reference a stable, accessible http(s) image URL. Avoid Base64 blobs in vocabulary cards.
-     Temporary chat-generation/sandbox URLs are not durable hosting and must not be
-     inserted into Supabase as if permanent. Publish generated image assets to suitable
-     durable hosting first, then store their verified URL.
-F.12 IMAGE DATA NEVER BUMPS APP VERSION. Adding, replacing, removing, or recaptioning vocabulary
-     images is a Supabase DATA change only. Do not create a new HTML version for image work.
-F.13 Do NOT use one-time HTML migrations for routine image additions/replacements. Perform the
-     narrow Supabase DB write directly and verify it by re-querying the target card.
-F.14 For polysemous adjective cards like provocative, adding per-image sense captions is
-     encouraged when it reduces confusion about why an image was chosen.
-F.15 Prefer immediately recognizable real-world photos over sketches/diagrams when the goal is
-     fast vocabulary recognition; e.g., calf(종아리) should use an obvious actual calf photo,
-     not an abstract sketch, unless a diagram is specifically requested.
-F.16 ANATOMY / BODY-PART RULE — MANDATORY: for anatomy or body-part words, prefer a real photo
-     where the target body part is immediately identifiable in context. If useful, prefer images
-     with a circle, arrow, highlight, or other visual marker pointing to the exact target part.
-F.17 GPT GENERATION DISCRETION REVOKED — USER v68 OVERRIDE:
-     The prior v65 permission for GPT to autonomously generate abstract or social-scene
-     vocabulary images is REVOKED. Do not infer generation permission from the task or
-     from the desirability of a tailored illustration. For normal Wordflow image
-     additions, search/reuse existing internet imagery instead. Only a clear,
-     separate user request authorizes new AI generation.
-F.18 GENERATED ASSET WORKFLOW: generate the image with an available image tool, publish it
-     to stable accessible image hosting, verify its URL, then write that URL and an accurate
-     short Korean sense caption to the target card via the normal narrow DB workflow.
-     Use source such as "AI-generated (OpenAI)" for generated assets, with a genuine
-     sourceUrl only when available; never invent source attribution or working URLs.
-     If permanent hosting is unavailable, report that limitation honestly rather than
-     pretending a generated image was inserted. Do not alter FSRS/review fields.
-F.19 Existing image-count rules (normally 1; split senses 2; max 3), the answer-reveal
-     visibility rule, and the Supabase DATA-only image edit workflow apply equally to
-     generated and externally sourced images.
-F.20 SINGLE-GENERATION / ORIGINAL-ASSET RULE — USER MANDATE, v66:
-     Before generating, decide on the illustration concept AND how the generated output
-     can be saved to durable hosting. When one AI image is requested for one taught
-     sense, GENERATE ONCE by default; use and publish THAT EXACT generated image file.
-     Do not quietly create a second picture, substitute a manually drawn SVG, redraw
-     the same scene through another tool, or upload a different version just because
-     hosting the original is inconvenient. Generating one image and then separately
-     crafting another picture wastes tokens and violates this rule. Creating a second
-     image is permitted only if the user explicitly asks for another, or if the first
-     output is genuinely unsuitable and a replacement is justified; never do it as a
-     hidden technical fallback. Multiple images remain permitted for intentionally
-     separate taught senses under F.4. If the original cannot be hosted as-is,
-     STOP and report the limitation honestly; do not claim it is installed.
-F.21 MINIMAL TEXT INSIDE GENERATED IMAGES — USER PREFERENCE, v66:
-     Default to visual storytelling that communicates the meaning WITHOUT embedded
-     text, captions, word labels, arrows with words, speech balloons, explanatory
-     sentences, or pasted-on phrases. A learner should not have to read text inside
-     the picture to understand the memory cue. This is a PREFERENCE, NOT an absolute
-     ban: include short text only if it is naturally part of the depicted scene
-     (e.g. an actual street sign, UI or document) or demonstrably improves learning,
-     or when explicitly requested by the user. Avoid forced/decorative typography,
-     excessive overlaid wording, and text that merely repeats the target word.
-     Wordflow's separate Korean sense caption below the image is still allowed.
-F.22 GENERATED IMAGE FINAL-CHECK: Did the actual hosted image match the very same
-     generated asset shown to the user? Is there no needless second generation or
-     SVG substitute? Is embedded text kept low unless genuinely educational?
-     Verify the stable URL and DB reference; never claim the displayed generator
-     output was installed when a different file was actually uploaded.
+7. REVIEW ENGINE (do not casually change)
+- ts-fsrs FSRS-6: retention 0.90, max interval 36500 d, fuzz on, short-term on,
+  learning steps 1m/10m, relearning 10m. Changing settings never recomputes
+  existing due dates.
+- Buttons/ratings: 0 전혀 모르겠음 (Again), 1 어렵게 (Hard), 2 기억남 (Good),
+  3 아주 쉽게 (Easy); FSRS grade = rating + 1.
+- Review start waits for FSRS + first server load (prevents queue races).
+- Keys: Space/Num0 reveal, Num1–4 rate, Num+ pronounce.
+- Speech (Web Speech API): one utterance at a time, ~500 ms lock after speech,
+  key-repeat ignored, preferred US voice; cancel() only for provably stuck
+  playback (no start in 6.5 s / no end in 8.5 s); show a toast on failure.
 
-G. REVIEW / FSRS — DO NOT CASUALLY REWRITE
-G.1 Scheduler: ts-fsrs@5.4.1 / FSRS 6.
-    retention .90, maximum interval 36500d, fuzz ON, short-term ON,
-    learning steps 1m/10m, relearning 10m.
-G.2 Scheduler config changes must NOT retroactively recompute existing due dates.
-G.3 v24 initial-review race fix is intentional: review startup waits for both FSRS and
-    initial cloud sync so an arriving cloud payload cannot invalidate the live review queue.
-G.4 Vocabulary shortcuts: Num0 or Space reveal; Num1-4 ratings; Num+ pronunciation.
-G.5 Next-review columns are hidden by default.
+8. UI RULES STILL IN FORCE
+- Calm dark theme (v85 design layer at the end of the style block): one teal accent,
+  flat surfaces, Pretendard. Rating buttons carry a thin colour bar
+  (red/amber/green/blue).
+- Home: date + "오늘의 복습", streak chip, word & sentence tiles (remaining,
+  done today, started, total, progress), "오답 명예의 전당" (top 10 by count of
+  rating 0 in the review logs; 단어/문장 toggle; read-only; click opens the
+  word summary / sentence study view), deck list.
+- Sidebar: sync status above the nav; version label at the bottom.
+- Word review: images and captions hidden until the answer is revealed.
+  Desktop (>900px) revealed card = two columns (left: images, word, IPA/한글,
+  examples+translations; right: meaning, note). Content is sized to fit; long
+  notes scroll inside the card, never cut off. Mobile = single column.
+- Notes: the "핵심 뉘앙스:" (or legacy "핵심:") paragraph renders bold +1pt.
+- Sentence review hides answers AND memo until reveal; desktop then shows two
+  scrolling panes. "학습하기" in the sentence list opens a read-only study view
+  (header only "문장 학습" + "목록으로") that never touches FSRS.
+- Lists (단어장/문장): sort dropdown 날짜(createdAt)/복습횟수(reps) + one ↑/↓
+  toggle, newest first by default; cards added in the last 30 min show a small
+  dot; "다음 복습 보기" toggles the due column.
+- Editor modal: three image slots (URL + caption); slot 1 mirrors to legacy
+  fields; clicking the dark backdrop does NOT close it.
+- Broken images hide themselves without breaking layout.
+- Saves are immediate and silent; only failures/conflicts show messages.
+  Background checks never dim the screen or block input.
+- 학습 tab (동작/신체/맛/색깔) is free browsing only, no FSRS. Kept on purpose.
+- 데이터 tab: login panel, sync status, "Wordflow 전체 백업" (time capsule:
+  fresh server payload + exact deployed HTML + this spec + rules + notes +
+  SHA-256; read-only checker; no full-restore claim). Older tools sit under
+  "고급 기능".
+- Local storage: wordflow_v1 cache, wordflow_supabase_config_v1 (custom server
+  only), IndexedDB wordflow_recovery_v67 (max 20 recovery copies). Server is
+  the source of truth.
 
-H.4 v78 STUCK-TTS REPAIR: Both Num+ and speaker mouse buttons share
-    speakWord(). A stale speechSynthesis.speaking/pending flag OR a missing
-    SpeechSynthesisUtterance onend/onerror previously left the app in a
-    permanent silent lock. Keep serialized utterances, preferred US English
-    voice, 500ms cooldown and key-repeat suppression. On an explicit
-    play request, resume a paused synthesis engine. Recover a provably stale
-    app request only after >=8.5 seconds without completion; a startup
-    watchdog triggers after 6.5 seconds with no onstart. Only these stale
-    scenarios may invoke speechSynthesis.cancel(), never normal back-to-back
-    playback. If the chosen voice fails, next manual request should omit
-    voice override to use the browser default, preserve en-US utterance lang.
-    Show an actionable toast on errors/timeouts; do not silently gate future
-    attempts. Never mutate card data/FSRS or add background playback.
-H. TTS / PRONUNCIATION — v28 STABLE BASELINE
-H.1 One utterance at a time. While speaking/pending or inside post-speech lock, ignore extras.
-H.2 Do not casually add speechSynthesis.cancel(), retry queues, or rapid replay logic.
-H.3 ~500ms post-speech lock is intentional. Num+ key repeat is ignored.
+9. CHANGING THE CODE
+- Edit index.html in place; never rebuild it from fragments or drop unrelated
+  code. Keep unknown JSON fields on load/save.
+- Code change => bump APP_VERSION + APP_BUILD_DATE, add WORDFLOW_PATCH_NOTES
+  entry, update this spec where behaviour changed (and WORDFLOW_RULES /
+  the Korean rules dialog if a rule changed).
+- Check: `node --check` on each inline script block; render desktop (1440x900) and mobile
+  (390x844); home, 단어장, review before/after reveal, 문장 review, 데이터.
+- Deploy = commit to main; then open the live Pages URL and confirm the new
+  APP_VERSION is served before telling the owner it is live.
 
-I. [학습] TAB
-I.1 Visual browsing/learning only: NO FSRS, due, reps, quiz, or ratings.
-I.2 Categories: 동작 / 신체 / 맛 / 색깔. Use label "신체", not "부위".
-I.3 Image comes first. Body anatomy may be taught with one accurate multi-label diagram.
-I.4 learningItems may store compressed WebP data URLs; this is separate from routine
-    vocabulary-card imagery, which should normally use URLs.
-
-J. SUPABASE / SYNC INVARIANTS
-J.1 public.wordflow_state payload is the whole app state. RLS limits each authenticated user
-    to their own row. Client uses auth.uid() ownership policies.
-J.2 `save()` submits a path-level patch only after server load/login. Offline mutations are blocked.
-J.3 `applyCloudPayload()` must preserve an active review session by rebinding queue items by id.
-J.4 Initial load always uses server data. A conflict refuses the stale patch and reloads the server;
-    keep attempted edits in recovery-only local snapshots. Never offer whole-payload overwrite.
-    Server archives previous payloads in private state_history on every update/delete.
-    Privileged direct DB content changes remain narrow and must preserve all other fields.
-J.5 Direct DB writes must be verified by re-querying affected card(s), count, formatting,
-    image metadata, and FSRS fields before claiming success.
-J.6 v54 DB-WRITE COMPLETION GATE — MANDATORY: when the user explicitly asks to add, edit,
-    replace, or delete Wordflow DB data, the task is NOT complete after search/image selection.
-    The agent MUST continue in the same turn through: (1) discover Supabase tool if needed,
-    (2) live-query the target card/state, (3) perform the narrow JSONB write, (4) re-query and
-    verify target fields + due/reps/fsrs, and only then send a final success message.
-J.7 The agent MUST NOT stop with phrases like "DB 반영은 아직 못 했어" merely because a web/image
-    search finished first or because Supabase was not initially surfaced. Before any such failure
-    message, it must attempt Supabase discovery and execution, and may report failure only after
-    Supabase itself errors and reasonable retries fail.
-J.8 Do not substitute container/manual SQL/user re-upload for an available Supabase connector.
-    Explicit Wordflow DB mutation requests are atomic: SEARCH -> READ -> WRITE -> VERIFY -> FINAL.
-J.9 NO RE-CONFIRMATION RULE — MANDATORY: when the user clearly asks to add, replace, edit, or
-    delete Wordflow data, do not ask whether to proceed, do not say what you 'would add', and do
-    not stop with suggestions. Execute the requested DB change immediately, then report only
-    after verification. Ask a question only when a genuinely missing required detail cannot be
-    resolved by live DB read/search.
-
-K. UI / BEHAVIOR TO PRESERVE
-K.38 v84 VOCABULARY/SENTENCE LIST SORTING — USER REQUEST:
-     Add native dropdown menus to BOTH the Cards (단어장) and
-     Sentences (문장) list toolbars, with exactly two options:
-     "날짜" = createdAt (date ADDED), "복습횟수" = reps.
-     The adjacent SINGLE arrow button flips between ↓ descending
-     and ↑ ascending on each click. Both lists default to
-     recently added first (createdAt descending) and sort immediately
-     when dropdown or arrow changes. Deterministic tie-breakers
-     ensure stable ordering. Search/deck filtering remains in place.
-     The previous next-review-date sorting subdropdown is removed
-     to avoid competing sort states, while "다음 복습 보기" still
-     toggles visibility of the next-review-date column unchanged.
-     The previous 30-minute red dot remains as a visual indicator,
-     but does NOT override the explicitly selected sort.
-     These are ephemeral read-only UI settings, not FSRS changes.
-     Do not modify card data, review history, RPC or sync logic.
-K.37 v83 HOME STREAK HEADING COLOR — USER REQUEST:
-     Style the Home "연속 학습" title the same color as other Home
-     section titles (var(--text)), not the muted .label default.
-     Preserve its 25px size and 700 weight as well as all other
-     stat labels, numerical text and layout. Do not alter data.
-K.36 v82 HOME HEADINGS — USER REQUEST:
-     Home section h3 headings ("단어 복습", "문장 복습", "내 단어장")
-     are all 25px, font-weight 700 (bold); the streak section
-     label is renamed "연속 학습" and is also 25px / weight 700.
-     Scope typography changes to #home headings and the streak
-     label only. Do not affect statistic labels, statistic numbers,
-     review screens, other tabs, FSRS or data.
-K.35 v81 HOME SCREEN CLEANUP — USER REQUEST:
-     Remove extra explanatory text marked on Home: "AI handoff rules",
-     the streak motivational subtitle, word/sentence review intro
-     subtitles, the word-review large hero headline and description,
-     and the due-count subcaption. Keep version date, FSRS badge,
-     progress bar, summary cards, review controls and counts.
-     Word summary stat labels in order: 남은 복습 / 오늘 완료 /
-     전체 단어 / 학습 시작한 단어. Change ONLY the numeric text
-     sizes in WORD stats: due count +2pt and other three -1pt
-     from the original 25px base. Sentence stats remain unchanged.
-     No database, scheduling, FSRS or review history changes.
-K.34 v80 SENTENCE STUDY REDUNDANT LABEL CLEANUP — MANDATORY:
-     The separate [학습하기] page has a single heading "문장 학습" and
-     the back-to-list button. Do not show an explanatory subtitle,
-     or an additional review-meta bar saying "문장 학습 · 정답 + 메모"
-     or "열람 전용 · 복습 횟수 변동 없음". Keep the Korean/English
-     answers and memo in their existing two-column study layout.
-     No changes to the ordinary review view or FSRS schedules.
-K.33 v79 SENTENCE STUDY / REVIEW — MANDATORY:
-     The sentence list has a separate "학습하기" button for each sentence,
-     opening a read-only study view showing Korean, English answers, and
-     learning notes together without recording FSRS ratings, due, reps or reviews.
-     Regular sentence reviews MUST hide the answer AND memo before reveal.
-     AFTER reveal on desktop (>900px), use a wide two-column layout:
-     left shows the Korean prompt and all English answers, right shows the
-     memo; both panes scroll independently when long, with rating buttons
-     still accessible below. Mobile stacks the same content vertically.
-     Keep sentence answer alternatives and existing **red highlights**.
-     Reuse the existing Korean/English/note strings without rewriting data.
-     No DB schema, content, sync, FSRS, or shortcut changes.
-K.1 Responsive PC/mobile behavior.
-K.2 Sync status belongs above the Home button in the desktop sidebar, as well as
-    in the Data screen; no noisy Home warning banner. Sidebar branding shows only
-    the Wordflow name beneath/alongside its icon, without the old English tagline.
-K.32 v78 VOCABULARY TTS RECOVERY — MANDATORY: Restore audible speaker
-     button and Numpad+ word pronunciation where prior Web Speech synthesis
-     flags could get stuck. Keep single-flight serialization and the 500ms
-     post-speech lock, suppress repeated Numpad+ keydown, and preserve
-     English voice selection. Only cancel an expired/stuck utterance;
-     do not reintroduce indiscriminate cancellation that previously cut
-     speech off. On failure report to user instead of silently no-op.
-     v77 nonblocking background revision polling MUST remain intact.
-K.31 v77 READ-ONLY NONBLOCKING SYNC POLLING — MANDATORY:
-     Periodic cross-device sync performs only a lightweight SELECT revision
-     every 60 seconds; it MUST NOT fetch JSON payload on unchanged revision.
-     On changed revision only, fetch full row and adopt it if local state is
-     still clean, user/owner/revision/session are unchanged, no editor modal
-     is open and no actual save is in progress. Race safety is mandatory:
-     abort background refresh after any local mutation or serverRevision
-     change while requests await; server-side patch expected_revision still
-     protects conflicting writes. Background reads MUST NOT set cloudBusy,
-     show saving labels/toasts, or block pointer events, review ratings,
-     buttons, and numpad input. Do not mark editable state unavailable
-     on transient background-check errors; log safely and retry next time.
-     Keep initial login/manual refresh full and protected; actual user edits
-     still save immediately through wordflow_patch_v59. Run focus/visibility
-     checks on return to app (throttled), without new full fetches when
-     revision is unchanged. Do not touch study data or FSRS fields.
-K.30 v76 HANGUL PRONUNCIATION GUIDE — MANDATORY: Change the user-facing
-     add/edit field label and example to '한글 발음 가이드', not English
-     alphabet respelling. Keep fPronunciationRespelling id and existing
-     pronunciationRespelling JSON key, which now contains HANGUL for new
-     cards. Keep the original IPA line and pronunciation visuals/escapes.
-     No automatic migration of unrelated cards or server schema changes.
-K.29 v75 PRONUNCIATION RESPELLING UI — MANDATORY: In every vocabulary
-     add/edit form offer a separate field fPronunciationRespelling and save
-     the raw card property pronunciationRespelling; keep IPA in pronunciation.
-     In review (mobile and desktop), list, and detail header, render IPA first
-     and English-letter learner guide directly below when available.
-     Escape all displayed text. Missing fields in old cards render nothing,
-     do not bulk overwrite or migrate data. Existing TTS (Num+) and FSRS
-     must not change. Future assistant-created vocabulary cards include both.
-K.28 v74 DESKTOP SPLIT REVIEW — MANDATORY: On desktop (>900 CSS pixels)
-     the REVEALED Wordflow vocabulary review card uses TWO columns:
-     LEFT holds image gallery, vocabulary word and pronunciation, and ALL
-     examples/translations; RIGHT holds meaning, key-nuance paragraph,
-     note/patterns/cautions. Wider shell should use available desktop width,
-     not the old 820px cap. Keep keyboard numpad 0 reveal, + audio, 1-4 ratings
-     working exactly as before; no focus traps, modal scrolling or spoiling
-     the answer before reveal. On mobile (<=900px) the legacy vertical flow
-     remains unchanged. Prefer fitting entire content without scroll through
-     responsive sizing, per-column size adjustments and measured image height;
-     very long notes must never be cut off, so scrolling is a fallback.
-     Existing images hidden before reveal, FSRS, sync, reviews, user data,
-     other views, and core-nuance emphasis MUST remain intact.
-K.27 v73 REVIEW SCREEN DENSITY — MANDATORY: On DESKTOP after answer reveal
-     top-align content inside the scrollable flashcard instead of centering
-     it with a large blank region above the images. Enlarge gallery images
-     without crop (object-fit:contain), increase examples, Korean translations,
-     explanation and note readability while keeping core nuance +1pt emphasis.
-     Use viewport-aware dynamic room estimation to allocate residual vertical
-     space to images and reduce dead space at the bottom. Do not forcibly
-     stretch or crop photos, hide long text, disable internal scrolling, or
-     alter MOBILE review behavior. Keep images hidden before revealing answers
-     and do not modify any vocabulary, Supabase or FSRS data.
-K.26 v72 NOTE STYLING: For vocabulary note displays only, bold and make +1pt
-     the WHOLE "핵심 뉘앙스:" (or legacy "핵심:") paragraph. Detect it at the
-     beginning of a blank-line-delimited paragraph. Escape all source text
-     before rendering. Other paragraphs, note editors, sentence notes, server
-     data, sync and FSRS must remain unchanged.
-K.25 v71 BACKUP UI SIMPLICITY — MANDATORY: In the Data screen, show only the
-     primary "Wordflow 전체 백업" time-capsule export as the prominent default
-     backup action. Preserve the existing file checker, legacy JSON export, partial
-     missing-card import and Wordflow rules viewer, but place all these utilities
-     inside a native details/summary "고급 기능" section, closed by default.
-     The time-capsule button keeps its same ID/handler; never confuse plain JSON
-     export or missing-card import with full restore. This is a UI-only change
-     and must not alter export/verification logic, cloud sync or FSRS.
-K.24 v70 TIME CAPSULE BACKUP — MANDATORY: Keep existing plain JSON export intact. The
-     new time-capsule export reads a fresh authenticated Supabase payload and embeds
-     that ENTIRE payload without changing FSRS or review history. It also contains
-     the deployed original HTML source (not a modified live DOM), the embedded AI
-     handoff, WORDFLOW_RULES, patch notes, recovery instructions, schema summary,
-     app/version metadata, UTC timestamp and SHA-256 checksums. Never claim the
-     capsule is complete if the fresh server read, source fetch, version consistency
-     or integrity verification fails. A separate file-verification tool only reads
-     files and MUST NOT write to Supabase. This feature does not implement wholesale
-     import/restore or modify server sync. Plain JSON's 'add missing cards' feature
-     remains limited and cannot fully restore review history. A source-containing
-     capsule may still depend on third-party JS packages and external image URLs.
-     Never include secret keys/passwords or auth tokens in the backup source.
-K.3 Broken images fail gracefully and do not break review layout.
-K.4 v43: cards created within 30 minutes are pinned to top of vocabulary list, newest first.
-K.5 v44: those temporarily pinned cards show a small red dot beside the word.
-K.6 v45: up to 3 related vocabulary images render in review/detail. Desktop = 3-column
-    gallery when multiple images; mobile = horizontal swipe/snap. Single-image cards keep the
-    prior large contained-image presentation.
-K.7 v51: vocabulary edit modal exposes all three image URL + scene-caption slots. Empty slots
-    stay empty; multi-image support does NOT change the default authoring rule of one image,
-    except for clearly split polysemous words where two intuitive images are preferred.
-K.8 v52: clicking the dimmed area outside the vocabulary add/edit modal must NOT close it.
-    Only explicit Cancel or Save closes that modal, preventing accidental loss of edits.
-K.9 v53: the maintenance rule for image authoring is now default 1 image, but default 2 for
-    sharply divergent polysemy (e.g. calf = 종아리 / 송아지).
-K.10 v54: explicit Wordflow DB mutations have a completion gate: do not return success/failure
-    before Supabase discovery/read/write/re-query verification has been attempted in the same turn.
-K.11 v55: temporary maintenance build used an augment image migration; superseded by v56.
-K.12 v56 historical rule: routine image work was DB-only and externally sourced, never
-    generated; the source restriction is SUPERSEDED by v65 F.2/F.17-F.19. Clear DB
-    mutations still execute without re-confirmation; anatomy photos/markers remain preferred.
-K.19 v65: User-requested or agent-selected AI-generated vocabulary images are permitted
-    when pedagogically useful. A permanent, verified http(s) image URL is still mandatory
-    before DB insertion; routine image content updates do not bump the HTML version.
-K.21 v67: Store recovery snapshots in IndexedDB with a rolling 20-snapshot cap; migrate
-     legacy localStorage recovery records only after a verified IndexedDB write. Never
-     create a full recovery snapshot at every page load. If optional localStorage
-     cache writes fail (quota), keep the server-authoritative app usable and show
-     a nonblocking cache warning. Never delete cloud data or study history.
-K.20 v66: One requested scene means one actual generation by default; host that
-    exact original output, never silently fabricate a replacement SVG or second picture.
-    Embedded wording is generally discouraged to maximize intuitive image-only
-    learning, but short justified text is NOT categorically forbidden.
-K.23 v69: Desktop sidebar sync-status button stays functional and appears immediately
-    after the Wordflow brand, before the Home navigation button. The old brand tagline
-    'English, without the ugly UI.' is removed. Mobile navigation is unchanged.
-K.22 v68: Internet-sourced images are the mandatory DEFAULT for new vocabulary image
-    work, including abstract phrases. Only generate when separately and explicitly
-    requested by the user; v65 agent-initiated generation permission is superseded.
-    Previously generated original files may be reused when the user asks to insert
-    them; never regenerate needlessly.
-K.18 v64: Vocabulary list keeps headings/buttons horizontal and consistent with sentences;
-    narrow screens show word, meaning, then controls in compact card rows.
-K.17 v63: Sentence list reserves control-column widths on desktop and uses stacked rows
-    on narrow screens; headings and buttons must never wrap character by character.
-K.16 v62: Data settings expose a read-only Wordflow rules dialog with Korean summary,
-    canonical handoff text, WORDFLOW_RULES and patch notes; keep summary aligned on edits.
-K.15 v61: routine save success/progress must not show a toast. Keep passive sync status and
-     actionable failure/conflict notices; saving remains immediate.
-K.14 v60: server checks/saves must never dim the screen. Unchanged revisions do not rebuild
-     the UI; unchanged active cards preserve their DOM/reveal state on server acknowledgements.
-K.13 v57: vocabulary review images are hidden before answer reveal and appear only after the user
-    reveals the answer; detail-modal images remain visible normally.
-
-L. KNOWN VERSION HISTORY — DO NOT INVENT MISSING HISTORY
-- v84: Add matching native dropdowns (날짜=createdAt /
-       복습횟수=reps) and single ↑/↓ direction buttons to
-       vocabulary and sentence lists, default newest-first.
-       Keep search/deck filtering, recently-added dots and
-       due-column show/hide; remove redundant due-sort dropdown
-       to prevent conflicting sort states. Read-only UI only.
-- v83: Set only the Home streak heading "연속 학습" color to
-       var(--text) so it visually matches other Home section h3
-       headings; preserve its 25px / 700 typography and all
-       other labels and UI.
-- v82: Set all Home section h3 titles to 25px and weight 700;
-       rename "현재 연속 학습" to "연속 학습" and give it the
-       same 25px and 700 weight. Scope to Home section headings.
-       Preserve statistic labels, values, functions and cloud data.
-- v81: Clean Home of user-marked redundant descriptions/hero
-       headline and due subcaption. Update the four vocabulary
-       stat titles; enlarge only due number by 2pt, shrink only
-       the other three word-stat numbers by 1pt. Keep FSRS
-       badge/progress, sentence stats, data and review logic.
-- v80: Remove redundant sentence-study subtitle and status/meta labels
-       to give the Korean/English/memo content more visual room.
-       New sentence-note authoring avoids "[학습 주제]" or topic
-       preambles; user-requested existing-note cleanup is DB-only.
-       Preserve sentence review split UI and all FSRS/sync behavior.
-- v79: Add per-sentence "학습하기" read-only action from the sentence list;
-       show Korean prompt, all English answers and memo together in a
-       desktop two-column study view. Change regular sentence review so
-       answer reveal displays the same split layout with independent
-       scrolling panels and unchanged FSRS rating controls. Mobile stacks
-       content. No Supabase data writes, schema changes or study reset.
-- v78: Repair stuck Web Speech API voice state affecting Num+ and mouse
-       speaker. Resume paused synthesizer, detect utterances that never start,
-       clear stale playback state, use default-voice fallback on retries,
-       and show errors. Keep normal 500ms playback lock; cancel only when
-       demonstrably stale. No card/server/FSRS changes.
-- v77: Replace blocking 10-second full-payload checks with nonblocking
-       60-second revision-only checks. Fetch whole server row only when
-       version differs and local state is still safe; guard concurrent user
-       edits, active saves, owner/revision changes, dialogs and overlapping
-       polls. Focus/visibility refresh uses same lightweight check. Normal
-       write/concurrency/FSRS flow and initial/manual full sync unchanged.
-- v76: Switch future pronunciationRespelling entries and form label from
-       English letters to readable Korean Hangul approximations below IPA;
-       preserve the original database key, existing review/voice/UI logic.
-       Update only six explicitly named recent cards as a test. No broad
-       backfill or FSRS/review/data changes outside their cue fields.
-- v75: Add pronunciationRespelling as a new independent optional vocabulary
-       field (English-letter phonetic respelling, hyphenated syllables,
-       stressed syllable in caps) underneath existing IPA in editor, vocabulary
-       list, review, and detail header. Future cards include both notations;
-       old cards without new field remain valid. No DB bulk writes, TTS,
-       FSRS, sync, or mobile layout changes.
-- v74: Desktop vocabulary review displays a revealed two-column study
-       card with images/word/examples on left and meaning/notes on right.
-       Expand review width; auto-fit image/type to minimize internal scrolling.
-       Keep mobile/pre-reveal flow, numpad shortcuts, FSRS and server untouched.
-- v73: Rework revealed desktop review layout: top align content to remove
-       large blank strip above image, enlarge images without cropping,
-       scale examples/translations/meaning/memo, dynamically use spare room
-       for taller images, preserve internal scroll and compact/mobile behavior.
-       No DB writes, FSRS, sync, or image-content changes.
-- v72: Highlight vocabulary core nuance paragraphs (label and explanation)
-       bold and +1pt in memo detail/review; render-only, existing notes too.
-       Standardize the label in future notes; no server/FSRS changes.
-- v71: Simplify Data backup panel to one prominent "Wordflow 전체 백업"
-       button; tuck file checker, legacy JSON export, partial card import and
-       Wordflow rules viewer into collapsed "고급 기능" details. Preserve all
-       backup logic and existing sync/FSRS data behavior.
-- v70: Add separate Time Capsule JSON backup with full current server payload, exact
-       deployed index.html source, AI maintenance handoff, rules, notes, reconstruction
-       guide, source/data SHA-256 validation and read-only capsule file checker.
-       Keep plain JSON export and existing partial card-import behavior; no whole
-       restore, FSRS reset, DB schema changes or sync modification.
-- v69: Move desktop sidebar server-sync status directly above Home navigation;
-       remove branding subtitle under Wordflow. Keep data/sync functionality,
-       click navigation, other sidebar items and mobile layout unchanged.
-- v68: Policy-only revision: existing internet images become the default for all
-       Wordflow image additions; autonomous AI generation is disallowed even for
-       abstract expressions. AI generation is reserved for explicit separate user
-       requests. Previously generated assets can still be inserted unchanged.
-       No change to FSRS, sync, data or page functionality.
-- v67: Fix browser quota-induced false server failure. Move bounded recovery snapshots
-       to IndexedDB, safely migrate legacy snapshots, and make local cache optional.
-- v19: vocabulary deck consolidation -> English; FSRS state preserved.
-- v21: pronunciation speaker control introduced/improved.
-- v22: TTS stabilization iteration.
-- v23: Num+ pronunciation shortcut/audio behavior.
-- v24: initial review waits for FSRS/cloud init; fixed first-load queue race.
-- v25: TTS no-cutoff experiment.
-- v26: preferred/local English voice experiment.
-- v27: serialized TTS experiment; rapid replay could still cut off.
-- v28: stable TTS playback lock; no cancel/retry queue; ~500ms post-speech lock.
-- v29-v31: not reliably reconstructed; do not fabricate details.
-- v32: reverted vocabulary red highlights; retained sentence red highlights + v28 TTS.
-- v33: added image-first [학습] tab; no FSRS.
-- v34: initial body-learning pack.
-- v35: higher-quality body visuals.
-- v36: vocabulary imageUrl/imageSource/imageSourceUrl + pre-reveal image hints.
-- v37: experimental curated-image packaging; NOT authoritative for synced DB state.
-- v38: initial AI handoff rules.
-- v39: comprehensive handoff/spec.
-- v40: long edit modal scroll fix; Save/Cancel remain visible.
-- v41: visible version labels derive from APP_VERSION.
-- v42: edit image preview shows entire image without cropping.
-- v43: recently-added vocabulary cards pinned for 30 minutes by createdAt.
-- v44: small red dot on those recent cards during the same 30-minute window.
-- v45: canonical images[] rendering, max 3 related images; legacy image fallback/dedupe;
-       desktop gallery + mobile swipe; editor preservation rule documented.
-- v46: targeted provocative-image refresh migration; scheduling data preserved.
-- v47: image sources hidden from UI; scene-intent captions shown after answer reveal in review.
-- v48: desktop vocabulary review auto-compacts by viewport height so image, word, examples,
-       answer, and rating controls fit far more comfortably on one PC screen; mobile unchanged.
-- v49: removed the desktop review heading/subtitle and bounded revealed answers to the viewport.
-- v50: desktop review now expands images/type when measured content leaves spare vertical room,
-       while retaining the compact/scroll-safe fallback for long cards; mobile unchanged.
-- v51: vocabulary editor exposes image slots 1-3 (URL + scene caption), mirrors slot 1 to legacy
-       primary fields, and makes one image the default authoring count unless multiple are explicit.
-- v52: vocabulary add/edit modal no longer closes when the user clicks the backdrop/outside area;
-       Cancel or Save remains the intentional exit path.
-- v53: image authoring rule updated to default 1 image, but default 2 for sharply split polysemy;
-       added a one-time calf image migration replacing the sketch-like calf image with an obvious
-       real calf photo and adding a calf-animal photo for the separate animal meaning.
-- v54: maintenance workflow adds a mandatory DB-write completion gate: explicit data mutations
-       must finish Supabase discovery/read/write/re-query verification in the same turn before final.
-- v55: temporary augment-image migration build; superseded because routine image changes must
-       be direct DB data writes rather than HTML migrations/version bumps.
-- v56: removes the v55 augment migration and hardens handoff rules: externally sourced image URLs
-       only; no generated vocabulary images; image changes never bump HTML; no re-confirmation for
-       clear DB mutations; anatomy/body-part images use identifiable real photos and markers when useful.
-- v57: vocabulary review image galleries are hidden before answer reveal and shown only after reveal;
-       detail views are unchanged.
-
-- v58: synchronize WORDFLOW_RULES with the latest handoff rules; no runtime behavior changes.
-
-- v59: server-first reads, revision-checked path patches, legacy write blocking, private server
-       snapshots, foreground refresh and recovery-only local drafts.
-
-- v60: remove sync-time dimming; skip unchanged server refresh rendering; preserve unchanged
-       active review DOM, reveal state and completed queue position on server acknowledgements.
-       Immediate saves, success notifications and server concurrency protection remain enabled.
-
-- v66: Honor user image-workflow preference: generate once per requested image by
-       default, install the exact original output, never use silent fallback redraws
-       or extra SVGs when hosting fails, and prefer little/no text INSIDE images
-       without prohibiting text that genuinely helps recognition. Policy-only update.
-- v65: Update embedded AI handoff, WORDFLOW_RULES and Korean rules viewer to permit
-       user-requested OR agent-selected AI-generated vocabulary images where useful,
-       especially for abstract expressions. Require durable hosted image URLs and verified
-       DB writes; preserve existing image counts, reveal behavior and FSRS state.
-       This is a maintenance-policy update, not a new image-generation UI feature.
-- v64: Align vocabulary list columns, horizontal detail buttons, toolbar and mobile cards.
-- v63: Fix sentence list column widths and nowrap buttons; responsive mobile rows.
-- v62: Add Wordflow rules viewer in Data settings with Korean summary and full handoff.
-- v61: silence routine save success/progress toasts; immediate saving, passive sync status,
-       error/conflict notices and v60 steady review rendering remain enabled.
-
-M. BEFORE SAYING "DONE" — REQUIRED CHECKLIST
-- Did the user request an actual write, or only an explanation?
-- If DB write: duplicate checked; target form/IPA/examples/notes correct; real line breaks;
-  re-query verified; FSRS preserved?
-- If image: target sense correct; existing or generated origin recorded accurately; any
-  generated asset hosted at a stable verified http(s) URL; ORIGINAL generation reused
-  with no silent replacement/SVG redraw; embedded text justified and not excessive;
-  stored asset matches the one shown to the user; metadata stored; legacy + images[]
-  compatibility checked?
-- If backup: latest live server payload was read, complete original HTML fetched,
-  all top-level fields preserved, code/data checksums verified and file read-back
-  checked? No secret credential, invented full-restore claim or server mutation?
-- If code: APP_VERSION/header/patch notes aligned; old one-image cards work; a 3-image card
-  works; editor shows/saves slots 1-3; default authoring count remains 1; mobile layout works; JS syntax checked?
-- If image migration: target card exists or safely no-ops; image is intuitive; short caption style preserved?
-- If an HTML patch was requested: return the finished HTML itself, not a patching utility.
+10. VERSION HISTORY (short; see WORDFLOW_PATCH_NOTES for detail)
+- v85 Claude handoff: dark redesign layer, home tiles, 오답 명예의 전당, built-in
+  server config (email+password only), word summary modal, spec rewrite.
+- v84 list sort dropdowns · v83/v82/v81 home cleanup · v80/v79 sentence study
+  view + split sentence review · v78 TTS stuck-state repair · v77 revision-only
+  polling · v76/v75 한글 발음 가이드 field · v74/v73 desktop two-column review ·
+  v72 핵심 뉘앙스 emphasis · v71/v70 time-capsule backup · v69 sidebar sync ·
+  v68/v66/v65 image sourcing policy (final form = section 6) · v67 IndexedDB
+  recovery · v59–v61 server-first path-patch sync · v57 hide images before
+  reveal · v51 three image slots · v45 images[] gallery · v43/v44 recent-card dot
+  · v33 학습 tab · v28 stable TTS · v24 review start race fix · v19 single deck.
 ================================================================================
 -->
 <html lang="ko">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1.0">
-<meta name="theme-color" content="#0b0d12">
+<meta name="theme-color" content="#0d0f13">
+<link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
 <title>Wordflow — English Review</title>
 <style>
 :root{--bg:#0a0c10;--panel:#11141b;--panel-2:#171b24;--border:#252b38;--text:#f5f7fb;--muted:#929bad;--accent:#7c9cff;--accent-2:#a980ff;--green:#5fd6a2;--yellow:#f4c66a;--red:#ff7a86;--blue:#71b7ff;--shadow:0 24px 80px rgba(0,0,0,.35);--radius:22px}
@@ -1177,21 +670,224 @@ body.server-saving .view:not(#settings){pointer-events:none}
  #cards .list-sort-controls,#sentences .list-sort-controls{flex:0 1 auto}
  #cards .list-sort-controls select,#sentences .list-sort-controls select{width:110px;min-width:110px}
 }
+
+/* ===================== v85 DESIGN LAYER =====================
+   Calm dark theme. One accent (teal), flat surfaces, consistent type scale.
+   This block intentionally comes LAST so it overrides older rules.
+   Layout/fit logic for the review screen above is kept; only look & feel changes. */
+:root{
+  --bg:#0d0f13;--panel:#14171d;--panel-2:#1a1e25;--panel-3:#20252e;--border:#252a33;--border-strong:#323844;
+  --text:#e9ecf1;--muted:#8d95a3;--faint:#636b79;
+  --accent:#3fc6a5;--accent-ink:#06231c;--accent-soft:rgba(63,198,165,.12);--accent-2:#3fc6a5;
+  --green:#4cc38a;--yellow:#e8b45a;--red:#ef6f6c;--blue:#6aa7f0;
+  --again:#ef6f6c;--hard:#e8b45a;--good:#4cc38a;--easy:#6aa7f0;
+  --shadow:none;--radius:16px;--r-sm:10px;
+  --font:"Pretendard Variable",Pretendard,-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Malgun Gothic",system-ui,sans-serif;
+}
+html,body{background:var(--bg);font-family:var(--font);-webkit-font-smoothing:antialiased;letter-spacing:-.005em}
+::selection{background:rgba(63,198,165,.28)}
+a{color:var(--accent)}
+
+/* sidebar */
+.sidebar{background:#0b0d10;border-right:1px solid var(--border);padding:22px 14px}
+.brand{padding:4px 8px 18px}
+.logo{width:32px;height:32px;border-radius:9px;background:var(--accent);color:var(--accent-ink);font-weight:800;font-size:15px}
+.brand h1{font-size:17px;font-weight:700;letter-spacing:-.02em}
+nav{gap:2px}
+.nav-btn{padding:10px 12px;border-radius:9px;font-size:14px;font-weight:500;color:var(--muted)}
+.nav-btn:hover{background:var(--panel);color:var(--text)}
+.nav-btn.active{background:var(--panel-2);color:var(--text);font-weight:600;box-shadow:inset 2px 0 0 var(--accent)}
+.side-sync{background:transparent;border:1px solid var(--border);border-radius:9px;padding:8px 11px;font-size:12px;margin-bottom:12px}
+.side-sync:hover{border-color:var(--border-strong);color:var(--text)}
+.side-foot{background:transparent;border:0;padding:0 10px;bottom:18px;font-size:11px;color:var(--faint);line-height:1.6}
+main{padding:36px 40px 60px;max-width:1180px}
+
+/* headings & generic */
+.topbar{margin-bottom:24px;align-items:flex-end}
+.title h2{font-size:26px;font-weight:700;letter-spacing:-.03em;margin:0 0 4px}
+.title p{font-size:13.5px;color:var(--muted)}
+h3{font-weight:700;letter-spacing:-.02em}
+.card{background:var(--panel);border:1px solid var(--border);border-radius:var(--radius);box-shadow:none}
+.label{font-size:12px;color:var(--muted)}
+.pill{background:var(--panel-2);color:var(--muted);font-size:11.5px;padding:5px 9px;border:1px solid var(--border)}
+.hint{color:var(--faint)}
+
+/* buttons */
+.btn{background:var(--panel-2);border:1px solid var(--border);border-radius:var(--r-sm);padding:9px 14px;font-size:13.5px;font-weight:600;color:var(--text);transition:background .15s,border-color .15s}
+.btn:hover{background:var(--panel-3);border-color:var(--border-strong)}
+.btn.primary{background:var(--accent);color:var(--accent-ink);border:1px solid transparent;font-weight:700}
+.btn.primary:hover{background:#52d3b3}
+.btn:focus-visible,.nav-btn:focus-visible,.rate:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.btn.block{display:block;width:100%;text-align:center;padding:12px}
+
+/* inputs */
+input,textarea,select,.search{background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:var(--r-sm)}
+.search{padding:10px 12px;font-size:14px}
+input:focus,textarea:focus,select:focus,.search:focus{border-color:var(--accent);outline:none}
+select{padding:9px 10px}
+
+/* ---------- HOME ---------- */
+#home .home-top{margin-bottom:22px}
+#home .eyebrow{font-size:13px;color:var(--muted);margin:0 0 4px;font-weight:500}
+#home .home-top h2{font-size:28px}
+.streak-chip{display:inline-flex;align-items:center;gap:8px;padding:9px 14px;border-radius:999px;background:var(--panel);border:1px solid var(--border);font-size:14px;color:var(--muted);white-space:nowrap}
+.streak-chip b{color:var(--text);font-size:18px;font-weight:800}
+.streak-chip .flame{font-size:16px}
+.home-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.home-grid .span-2{grid-column:1/-1}
+.review-tile{padding:22px;display:flex;flex-direction:column;gap:16px}
+.tile-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.tile-head h3{margin:0;font-size:17px}
+.tile-big{display:flex;align-items:baseline;gap:8px}
+.tile-big .value{font-size:52px;font-weight:800;letter-spacing:-.04em;line-height:1;color:var(--text)}
+.tile-big .unit{font-size:15px;color:var(--muted)}
+.tile-big.done .value{color:var(--accent)}
+.progress{height:6px;background:var(--panel-3);border-radius:999px}
+.progress>div{background:var(--accent);border-radius:999px;transition:width .3s}
+.tile-stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;padding-top:2px}
+.tile-stats>div{display:flex;flex-direction:column;gap:3px}
+.tile-stats b{font-size:18px;font-weight:700}
+.tile-stats span{font-size:12px;color:var(--muted)}
+.review-tile .btn.primary{margin-top:auto}
+
+/* hall of fame (most-missed ranking) */
+.hall-card{padding:22px}
+.hall-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:14px}
+.hall-head h3{margin:0;font-size:17px}
+.hall-head p{margin:4px 0 0;font-size:12.5px;color:var(--muted)}
+.seg{display:inline-flex;background:var(--bg);border:1px solid var(--border);border-radius:9px;padding:3px;gap:2px;flex:0 0 auto}
+.seg button{border:0;background:transparent;color:var(--muted);font-size:12.5px;font-weight:600;padding:6px 12px;border-radius:7px}
+.seg button.on{background:var(--panel-3);color:var(--text)}
+.hall-podium{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-bottom:10px}
+.podium{position:relative;padding:16px 14px 14px;border-radius:13px;background:var(--panel-2);border:1px solid var(--border);text-align:left;color:var(--text);min-width:0;display:flex;flex-direction:column;gap:6px}
+.podium:hover{border-color:var(--border-strong)}
+.podium .medal{font-size:22px;line-height:1}
+.podium .w{font-size:19px;font-weight:750;letter-spacing:-.02em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.podium .m{font-size:12.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.podium .cnt{margin-top:4px;font-size:13px;color:var(--again);font-weight:700;white-space:nowrap;flex:0 0 auto}
+.podium.r1{background:linear-gradient(180deg,rgba(232,180,90,.13),var(--panel-2) 70%);border-color:rgba(232,180,90,.35)}
+.hall-list{display:grid;gap:2px}
+.hall-row{display:grid;grid-template-columns:28px minmax(0,1.1fr) minmax(0,1fr) 120px 64px;align-items:center;gap:12px;padding:9px 8px;border-radius:9px;background:transparent;border:0;color:var(--text);text-align:left;width:100%}
+.hall-row:hover{background:var(--panel-2)}
+.hall-row .rk{font-size:13px;color:var(--faint);font-weight:700;text-align:center}
+.hall-row .w{font-weight:650;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hall-row .m{font-size:12.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hall-bar{height:6px;border-radius:999px;background:var(--panel-3);overflow:hidden}
+.hall-bar>i{display:block;height:100%;background:var(--again);border-radius:999px;opacity:.8}
+.hall-row .cnt{font-size:12.5px;color:var(--again);font-weight:700;text-align:right;white-space:nowrap}
+.hall-empty{padding:26px 10px;text-align:center;color:var(--muted);font-size:13.5px}
+.hall-foot{margin-top:10px;font-size:11.5px;color:var(--faint)}
+#home .list-card{padding:22px}
+#home h3,#home .list-card h3,#home .home-streak .label{font-size:18px;font-weight:700}
+.deck-row{grid-template-columns:1fr auto auto auto;padding:12px 4px}
+.deck-row .pill{min-width:72px}
+
+/* ---------- LISTS ---------- */
+.list-card{padding:18px}
+.toolbar{gap:8px;align-items:center}
+table{font-size:13.5px}
+th{font-size:12px;font-weight:600;color:var(--faint);padding:10px 10px;border-top:0;border-bottom:1px solid var(--border)}
+td{border-top:1px solid var(--border);padding:12px 10px;font-size:13.5px}
+tbody tr:hover td{background:rgba(255,255,255,.015)}
+.detail-btn{background:transparent;border:1px solid var(--border);color:var(--muted);border-radius:8px;padding:6px 10px;font-size:12px;font-weight:600}
+.detail-btn:hover{color:var(--text);border-color:var(--border-strong)}
+.icon-btn{border-radius:7px}
+.icon-btn:hover{color:var(--text);background:var(--panel-2)}
+.recent-card-dot{background:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+
+/* ---------- REVIEW ---------- */
+.flashcard{background:var(--panel);border-color:var(--border)}
+.flashcard .word{font-weight:800;letter-spacing:-.035em}
+.pronunciation{color:var(--muted)}
+.example-target{color:var(--accent);font-weight:700}
+.example-translation{color:var(--muted)}
+.answer{border-top-color:var(--border)}
+.answer .meaning{font-weight:750}
+.rate{background:var(--panel);border:1px solid var(--border);border-radius:12px;font-weight:700;position:relative;transition:background .15s,border-color .15s}
+.rate small{color:var(--faint);font-weight:500}
+.rate::before{content:"";position:absolute;left:14px;right:14px;top:0;height:2px;border-radius:0 0 2px 2px;background:var(--c,transparent)}
+.review-actions .rate:nth-child(1),.sentence-review-actions .rate:nth-child(1){--c:var(--again)}
+.review-actions .rate:nth-child(2),.sentence-review-actions .rate:nth-child(2){--c:var(--hard)}
+.review-actions .rate:nth-child(3),.sentence-review-actions .rate:nth-child(3){--c:var(--good)}
+.review-actions .rate:nth-child(4),.sentence-review-actions .rate:nth-child(4){--c:var(--easy)}
+.rate:hover{background:var(--panel-2);border-color:var(--c,var(--border-strong))}
+.reveal.btn{background:var(--accent);color:var(--accent-ink);border-color:transparent}
+.kbd{border-color:var(--border-strong);color:var(--muted);background:var(--bg)}
+.word-image-tile{border-radius:12px;background:#0a0c0f;box-shadow:none}
+.word-image-tile img{background:#0a0c0f}
+.word-image-caption{color:var(--muted)}
+.sentence-highlight{color:#ff7b74}
+.sentence-answer-option{background:var(--bg);border-radius:11px}
+
+/* ---------- MODALS / MISC ---------- */
+.modal-backdrop{background:rgba(5,6,8,.72);backdrop-filter:blur(4px)}
+.modal,.detail-modal{border-radius:18px}
+.detail-content{background:var(--bg);border-radius:12px}
+.sync-panel{background:var(--bg);border-radius:12px}
+.setup-note{border:1px solid var(--border);border-style:solid;background:var(--bg)}
+.cloud-badge{background:var(--accent-soft);color:var(--accent)}
+.sync-dot.ok{background:var(--green)}
+.toast{background:var(--panel-3);border-color:var(--border-strong);border-radius:11px;font-size:13.5px}
+.learn-category,.learn-card{background:var(--panel-2);border-radius:13px}
+.learn-category.active{border-color:var(--accent);background:var(--panel-3)}
+.server-advanced{margin-top:12px}
+.server-advanced>summary{cursor:pointer;color:var(--muted);font-size:12.5px;font-weight:600;padding:6px 2px}
+.server-advanced .sync-panel{margin-top:8px}
+.word-summary-meaning{font-size:19px;font-weight:700;margin:0 0 12px;white-space:normal}
+.word-summary-section{margin-top:16px}
+.word-summary-section h4{margin:0 0 8px;font-size:12.5px;color:var(--faint);font-weight:600}
+
+@media(max-width:1100px){
+  main{padding:28px 24px 60px}
+}
+@media(max-width:900px){
+  main{padding:20px 14px 96px}
+  .home-grid{grid-template-columns:1fr}
+  .tile-big .value{font-size:44px}
+  .hall-row{grid-template-columns:24px minmax(0,1fr) 54px;gap:10px}
+  .hall-row .m,.hall-row .hall-bar{display:none}
+  .mobile-nav{background:rgba(16,18,23,.96);border-color:var(--border);border-radius:14px;backdrop-filter:blur(10px)}
+  .mobile-nav button{font-size:12px;font-weight:600;border-radius:9px}
+  .mobile-nav button.active{background:var(--panel-3);color:var(--accent)}
+  #home .home-top{align-items:flex-start}
+  .topbar{align-items:flex-start}
+}
+@media(max-width:600px){
+  .hall-podium{grid-template-columns:1fr;gap:6px}
+  .podium{flex-direction:row;align-items:center;gap:10px;padding:11px 12px}
+  .podium .w{font-size:16px;flex:0 0 auto;max-width:48%}
+  .podium .tot{display:none}
+  .podium .m{flex:1 1 auto}
+  .podium .cnt{margin:0}
+  .title h2{font-size:23px}
+  #home .home-top h2{font-size:24px}
+  .hall-head{flex-direction:column}
+}
+.sync-grid.single{grid-template-columns:1fr;max-width:520px}
+.sync-panel.logged-in label,.sync-panel.logged-in .auth-only{display:none}
+.list-card>p{font-size:14px!important}
+.detail-modal>h3{font-size:22px;margin-bottom:12px}
+.detail-word{white-space:pre-line}
+
 </style>
 </head>
 <body>
-<div class="app"><aside class="sidebar"><div class="brand"><div class="logo">W</div><div><h1>Wordflow</h1></div></div><button class="side-sync" data-view="settings"><span class="sync-dot err" id="sideSyncDot"></span><span class="side-sync-text" id="sideSyncText">동기화 상태 확인 중…</span></button><nav><button class="nav-btn active" data-view="home">⌂ &nbsp;홈</button><button class="nav-btn" data-view="review">↻ &nbsp;복습</button><button class="nav-btn" data-view="cards">▤ &nbsp;단어장</button><button class="nav-btn" data-view="learn">◫ &nbsp;학습</button><button class="nav-btn" data-view="sentences">✎ &nbsp;문장</button><button class="nav-btn" data-view="settings">⚙ &nbsp;데이터</button></nav><div class="side-foot">카드는 이 브라우저에 자동 저장됩니다.<br>JSON 백업도 지원해요.</div></aside>
+<div class="app"><aside class="sidebar"><div class="brand"><div class="logo">W</div><div><h1>Wordflow</h1></div></div><button class="side-sync" data-view="settings"><span class="sync-dot err" id="sideSyncDot"></span><span class="side-sync-text" id="sideSyncText">동기화 상태 확인 중…</span></button><nav><button class="nav-btn active" data-view="home">⌂ &nbsp;홈</button><button class="nav-btn" data-view="review">↻ &nbsp;복습</button><button class="nav-btn" data-view="cards">▤ &nbsp;단어장</button><button class="nav-btn" data-view="learn">◫ &nbsp;학습</button><button class="nav-btn" data-view="sentences">✎ &nbsp;문장</button><button class="nav-btn" data-view="settings">⚙ &nbsp;데이터</button></nav><div class="side-foot">Wordflow <span data-app-version></span> · <span id="buildDateLabel"></span></div></aside>
 <main>
-<section id="home" class="view active"><div class="topbar"><div class="title"><h2>Wordflow <span data-app-version></span></h2><p>버전 생성일 · <span id="buildDateLabel"></span></p></div></div><div class="grid"><div class="card home-streak"><div><div class="label">연속 학습</div></div><div><span class="streak-num" id="streakNum">0</span> <small>days streak</small></div></div>
-<div class="card home-review-card"><div class="home-review-top"><div><h3>단어 복습</h3></div><button class="btn primary" onclick="startReview()">단어 복습 시작 →</button></div><div class="word-home-summary"><div class="pill" id="schedulerBadge">FSRS · 불러오는 중</div><div class="progress"><div id="dayProgress" style="width:0%"></div></div></div><div class="home-review-stats" id="wordHomeStats"><div class="home-review-stat"><div class="label">남은 복습</div><div class="value" id="dueCount">0</div></div><div class="home-review-stat"><div class="label">오늘 완료</div><div class="value" id="wordDoneHomeCount">0</div></div><div class="home-review-stat"><div class="label">전체 단어</div><div class="value" id="totalCount">0</div></div><div class="home-review-stat"><div class="label">학습 시작한 단어</div><div class="value" id="learnedCount">0</div></div></div></div>
-<div class="card home-review-card"><div class="home-review-top"><div><h3>문장 복습</h3></div><button class="btn primary" onclick="startSentenceReview()">문장 복습 시작 →</button></div><div class="home-review-stats"><div class="home-review-stat"><div class="label">지금 복습 남음</div><div class="value" id="sentenceDueHomeCount">0</div></div><div class="home-review-stat"><div class="label">오늘 완료</div><div class="value" id="sentenceDoneHomeCount">0</div></div><div class="home-review-stat"><div class="label">전체 문장</div><div class="value" id="sentenceTotalHomeCount">0</div></div><div class="home-review-stat"><div class="label">학습 시작</div><div class="value" id="sentenceLearnedHomeCount">0</div></div></div></div><div class="card list-card"><div class="section-head"><h3>내 단어장</h3><button class="btn" onclick="switchView('cards')">전체 보기</button></div><div id="deckSummary"></div></div></div></section>
+<section id="home" class="view active"><div class="topbar home-top"><div class="title"><p class="eyebrow" id="homeDateLabel"></p><h2>오늘의 복습</h2></div><div class="streak-chip" title="연속 학습"><span class="flame">🔥</span><b id="streakNum">0</b>일 연속</div></div>
+<div class="home-grid">
+<div class="card review-tile"><div class="tile-head"><h3>단어 복습</h3><span class="pill" id="schedulerBadge">FSRS · 불러오는 중</span></div><div class="tile-big" id="wordTileBig"><span class="value" id="dueCount">0</span><span class="unit">개 남음</span></div><div class="progress"><div id="dayProgress" style="width:0%"></div></div><div class="tile-stats" id="wordHomeStats"><div><b id="wordDoneHomeCount">0</b><span>오늘 완료</span></div><div><b id="learnedCount">0</b><span>학습 시작</span></div><div><b id="totalCount">0</b><span>전체 단어</span></div></div><button class="btn primary block" onclick="startReview()">단어 복습 시작</button></div>
+<div class="card review-tile"><div class="tile-head"><h3>문장 복습</h3><span class="pill">한국어 → 영어</span></div><div class="tile-big" id="sentenceTileBig"><span class="value" id="sentenceDueHomeCount">0</span><span class="unit">개 남음</span></div><div class="progress"><div id="sentenceDayProgress" style="width:0%"></div></div><div class="tile-stats"><div><b id="sentenceDoneHomeCount">0</b><span>오늘 완료</span></div><div><b id="sentenceLearnedHomeCount">0</b><span>학습 시작</span></div><div><b id="sentenceTotalHomeCount">0</b><span>전체 문장</span></div></div><button class="btn primary block" onclick="startSentenceReview()">문장 복습 시작</button></div>
+<div class="card hall-card span-2"><div class="hall-head"><div><h3>🏆 오답 명예의 전당</h3><p>복습할 때 ‘전혀 모르겠음’을 가장 많이 누른 순위예요.</p></div><div class="seg" role="tablist" aria-label="순위 종류"><button class="on" data-hall="cards" onclick="setHallMode('cards')">단어</button><button data-hall="sentences" onclick="setHallMode('sentences')">문장</button></div></div><div id="mistakeRank"></div></div>
+<div class="card list-card span-2"><div class="section-head"><h3>내 단어장</h3><button class="btn" onclick="switchView('cards')">전체 보기</button></div><div id="deckSummary"></div></div>
+</div></section>
 <section id="review" class="view"><div class="review-exit-row"><button class="btn" onclick="switchView('home')">끝내기</button></div><div class="review-shell" id="reviewShell"></div></section>
 <section id="cards" class="view"><div class="topbar"><div class="title"><h2>단어장</h2><p>내가 실제로 만난 문맥과 함께 저장하세요.</p></div><button class="btn primary" onclick="openModal()">+ 단어 추가</button></div><div class="card list-card"><div class="toolbar"><input id="searchInput" class="search" placeholder="단어, 뜻, 발음, 예문, 메모 검색..." oninput="renderCards()"><select id="deckFilter" onchange="renderCards()"><option value="all">모든 덱</option></select><div class="list-sort-controls" role="group" aria-label="단어장 정렬"><label for="cardListSortField">정렬</label><select id="cardListSortField" aria-label="단어장 정렬 기준" onchange="setCardListSortField(this.value)"><option value="date">날짜</option><option value="reps">복습횟수</option></select><button class="btn sort-direction-btn" id="cardListSortDirection" type="button" aria-label="날짜 내림차순" title="날짜 내림차순" onclick="toggleCardListSortDirection()">↓</button></div><div class="due-controls"><button class="btn" id="cardDueToggle" onclick="toggleCardDue()">다음 복습 보기</button></div><button class="btn" onclick="openDeckManager()">덱 관리</button></div><div class="cards-table"><table><thead><tr><th>단어</th><th>뜻</th><th>예문</th><th>메모</th><th>덱</th><th class="due-col is-hidden">다음 복습</th><th>복습 횟수</th><th>관리</th></tr></thead><tbody id="cardsBody"></tbody></table></div></div></section>
 <section id="learn" class="view"><div class="topbar"><div class="title"><h2>학습</h2><p>퀴즈 없이 이미지로 훑어보며 표현을 감각적으로 익혀요.</p></div><button class="btn primary" onclick="openLearningModal()">+ 학습 카드</button></div><div class="card learn-hero"><h3>이미지로 보면 바로 이해되는 표현들</h3><p style="color:var(--muted)">동작·신체·맛·색깔처럼 글만으로는 애매한 표현을 모아두는 자유 열람 공간입니다. FSRS에는 영향을 주지 않습니다.</p><div class="learn-category-grid" id="learningCategoryGrid"></div></div><div class="learn-toolbar"><input id="learningSearchInput" class="search" placeholder="표현, 뜻, 메모 검색..." oninput="renderLearning()"><button class="learn-filter-pill active" id="learnAllBtn" onclick="setLearningCategory('all')">전체</button><button class="learn-filter-pill" id="learnFavBtn" onclick="toggleLearningFavorites()">★ 즐겨찾기</button></div><div class="learn-gallery" id="learningGallery"></div></section>
 <section id="sentences" class="view"><div class="topbar"><div class="title"><h2>문장</h2><p>한국어를 보고 자연스러운 영어 문장을 직접 떠올리는 연습이에요.</p></div><div class="actions"><button class="btn" onclick="openSentenceModal()">+ 문장 추가</button><button class="btn primary" onclick="startSentenceReview()">문장 복습</button></div></div><div class="card list-card"><div class="toolbar"><input id="sentenceSearchInput" class="search" placeholder="한국어 문장, 영어 정답, 메모 검색..." oninput="renderSentences()"><div class="list-sort-controls" role="group" aria-label="문장 정렬"><label for="sentenceListSortField">정렬</label><select id="sentenceListSortField" aria-label="문장 정렬 기준" onchange="setSentenceListSortField(this.value)"><option value="date">날짜</option><option value="reps">복습횟수</option></select><button class="btn sort-direction-btn" id="sentenceListSortDirection" type="button" aria-label="날짜 내림차순" title="날짜 내림차순" onclick="toggleSentenceListSortDirection()">↓</button></div><div class="due-controls"><button class="btn" id="sentenceDueToggle" onclick="toggleSentenceDue()">다음 복습 보기</button></div><button class="btn primary" onclick="openSentenceModal()">+ 문장 추가</button></div><div class="cards-table"><table><thead><tr><th>한국어 문장</th><th>영어 정답</th><th>메모</th><th>학습</th><th class="due-col is-hidden">다음 복습</th><th>복습 횟수</th><th>관리</th></tr></thead><tbody id="sentencesBody"></tbody></table></div></div></section>
 <section id="sentenceReview" class="view"><div class="topbar"><div class="title"><h2>문장 복습</h2><p>한국어를 영어로 말한 뒤 정답과 메모를 함께 확인하세요.</p></div><button class="btn" onclick="switchView('sentences')">끝내기</button></div><div class="review-shell sentence-review-shell" id="sentenceReviewShell"></div></section>
 <section id="sentenceStudy" class="view"><div class="topbar"><div class="title"><h2>문장 학습</h2></div><button class="btn" onclick="switchView('sentences')">목록으로</button></div><div class="review-shell sentence-reading-shell answer-revealed" id="sentenceStudyShell"></div></section>
-<section id="settings" class="view"><div class="topbar"><div class="title"><h2>데이터 · 동기화</h2><p>PC와 휴대폰에서 같은 단어장과 문장장을 사용하세요.</p></div></div><div class="grid"><div class="card list-card"><div class="section-head"><h3>☁ 클라우드 동기화</h3><span class="cloud-badge">Supabase Sync</span></div><div class="sync-status" style="margin-bottom:16px"><span class="sync-dot" id="syncDot"></span><span id="syncStatusText">클라우드 연결 전</span><span class="sync-account" id="syncAccount"></span></div><div class="sync-grid"><div class="sync-panel"><h4>① 클라우드 연결</h4><p>Supabase Project URL과 publishable/anon key를 사용합니다.</p><label>Project URL<input id="sbUrl" placeholder="https://xxxxx.supabase.co"></label><label>Publishable / anon key<input id="sbKey" placeholder="sb_publishable_... 또는 anon key"></label><div class="sync-actions"><button class="btn primary" onclick="saveCloudConfig()">연결 정보 저장</button></div></div><div class="sync-panel"><h4>② Wordflow 로그인</h4><label>이메일<input id="authEmail" type="email"></label><label>비밀번호<input id="authPassword" type="password"></label><div class="sync-actions"><button class="btn primary" onclick="cloudSignIn()">로그인</button><button class="btn" onclick="cloudSignUp()">회원가입</button><button class="btn" id="logoutBtn" onclick="cloudSignOut()" style="display:none">로그아웃</button><button class="btn" id="syncNowBtn" onclick="syncNow()" style="display:none">지금 동기화</button></div></div></div><div class="setup-note"><strong>서버 기준 동기화:</strong> 변경한 항목만 저장하며 다른 기기의 최신 데이터를 덮어쓰지 않습니다.<p id="serverSyncMessage">로그인 후 서버의 최신 단어장을 불러옵니다.</p><button class="btn" onclick="syncNow()">서버 새로고침</button> <button class="btn" onclick="exportRecovery()">복구용 사본 내보내기</button></div></div><div class="card list-card"><div class="section-head"><h3>🧠 복습 알고리즘</h3><span class="cloud-badge">FSRS 6</span></div><p style="color:var(--muted);line-height:1.7">목표 기억률 90%, 학습 1분 → 10분, 재학습 10분. 기존 due는 설정 변경만으로 재계산하지 않습니다.</p></div><div class="card list-card"><div class="section-head"><h3>백업 · 복원</h3></div><button class="btn primary backup-primary-action" id="timeCapsuleExportBtn" onclick="exportTimeCapsule()">Wordflow 전체 백업</button><p class="hint" style="line-height:1.65;margin:10px 0 14px">단어 · 문장 · FSRS 복습 기록 · 앱 코드 · AI 인수인계서를 하나의 JSON 파일로 저장합니다.</p><details class="backup-advanced"><summary>고급 기능</summary><div class="toolbar backup-advanced-actions"><button class="btn" onclick="document.getElementById('timeCapsuleVerifyFile').click()">타임캡슐 파일 검사</button><input id="timeCapsuleVerifyFile" type="file" accept=".json,application/json" hidden onchange="verifyTimeCapsuleFile(event)"><button class="btn" onclick="exportData()">기존 데이터 JSON</button><button class="btn" onclick="document.getElementById('importFile').click()">JSON에서 없는 카드 추가</button><input id="importFile" type="file" accept=".json" hidden onchange="importData(event)"><button class="btn" id="wordflowRulesButton" onclick="openWordflowRules()">Wordflow 규칙</button></div><p class="hint" style="line-height:1.65;margin:0">파일 검사는 백업 파일의 손상 여부만 확인합니다. ‘없는 카드 추가’는 전체 FSRS 이력 복원 기능이 아니며, 전체 데이터 복원은 별도 절차가 필요합니다.</p></details></div></div></section>
+<section id="settings" class="view"><div class="topbar"><div class="title"><h2>데이터 · 동기화</h2><p>PC와 휴대폰에서 같은 단어장과 문장장을 사용하세요.</p></div></div><div class="grid"><div class="card list-card"><div class="section-head"><h3>☁ 클라우드 동기화</h3><span class="cloud-badge">Supabase Sync</span></div><div class="sync-status" style="margin-bottom:16px"><span class="sync-dot" id="syncDot"></span><span id="syncStatusText">클라우드 연결 전</span><span class="sync-account" id="syncAccount"></span></div><div class="sync-grid single"><div class="sync-panel"><h4 id="authPanelTitle">로그인</h4><p class="hint auth-only" style="margin:0 0 10px">서버 연결은 앱에 들어 있어요. 이메일과 비밀번호만 넣으면 돼요.</p><label>이메일<input id="authEmail" type="email"></label><label>비밀번호<input id="authPassword" type="password"></label><div class="sync-actions"><button class="btn primary auth-only" onclick="cloudSignIn()">로그인</button><button class="btn auth-only" onclick="cloudSignUp()">회원가입</button><button class="btn" id="logoutBtn" onclick="cloudSignOut()" style="display:none">로그아웃</button><button class="btn" id="syncNowBtn" onclick="syncNow()" style="display:none">지금 동기화</button></div></div></div><details class="server-advanced"><summary>고급: 서버 연결 정보 직접 바꾸기</summary><div class="sync-panel"><p>비워 두면 Wordflow 기본 서버를 써요. 다른 서버로 바꿀 때만 입력하세요.</p><label>Project URL<input id="sbUrl" placeholder="https://xxxxx.supabase.co"></label><label>Publishable / anon key<input id="sbKey" placeholder="sb_publishable_... 또는 anon key"></label><div class="sync-actions"><button class="btn primary" onclick="saveCloudConfig()">연결 정보 저장</button></div></div></details><div class="setup-note"><strong>서버 기준 동기화:</strong> 변경한 항목만 저장하며 다른 기기의 최신 데이터를 덮어쓰지 않습니다.<p id="serverSyncMessage">로그인 후 서버의 최신 단어장을 불러옵니다.</p><button class="btn" onclick="syncNow()">서버 새로고침</button> <button class="btn" onclick="exportRecovery()">복구용 사본 내보내기</button></div></div><div class="card list-card"><div class="section-head"><h3>🧠 복습 알고리즘</h3><span class="cloud-badge">FSRS 6</span></div><p style="color:var(--muted);line-height:1.7">목표 기억률 90%, 학습 1분 → 10분, 재학습 10분. 기존 due는 설정 변경만으로 재계산하지 않습니다.</p></div><div class="card list-card"><div class="section-head"><h3>백업 · 복원</h3></div><button class="btn primary backup-primary-action" id="timeCapsuleExportBtn" onclick="exportTimeCapsule()">Wordflow 전체 백업</button><p class="hint" style="line-height:1.65;margin:10px 0 14px">단어 · 문장 · FSRS 복습 기록 · 앱 코드 · AI 인수인계서를 하나의 JSON 파일로 저장합니다.</p><details class="backup-advanced"><summary>고급 기능</summary><div class="toolbar backup-advanced-actions"><button class="btn" onclick="document.getElementById('timeCapsuleVerifyFile').click()">타임캡슐 파일 검사</button><input id="timeCapsuleVerifyFile" type="file" accept=".json,application/json" hidden onchange="verifyTimeCapsuleFile(event)"><button class="btn" onclick="exportData()">기존 데이터 JSON</button><button class="btn" onclick="document.getElementById('importFile').click()">JSON에서 없는 카드 추가</button><input id="importFile" type="file" accept=".json" hidden onchange="importData(event)"><button class="btn" id="wordflowRulesButton" onclick="openWordflowRules()">Wordflow 규칙</button></div><p class="hint" style="line-height:1.65;margin:0">파일 검사는 백업 파일의 손상 여부만 확인합니다. ‘없는 카드 추가’는 전체 FSRS 이력 복원 기능이 아니며, 전체 데이터 복원은 별도 절차가 필요합니다.</p></details></div></div></section>
 </main></div>
 <div class="mobile-nav"><button class="active" data-view="home">홈</button><button data-view="review">복습</button><button data-view="cards">단어장</button><button data-view="learn">학습</button><button data-view="sentences">문장</button><button data-view="settings">데이터</button></div>
 <div class="modal-backdrop" id="modalBackdrop"><div class="card modal"><h3 id="cardModalTitle">새 단어 추가</h3><div class="form-grid"><label>영어 단어 / 표현<input id="fWord"></label><label>발음기호 (IPA)<input id="fPronunciation" placeholder="/ˌsaɪməlˈteɪniəsli/"></label><label>한글 발음 가이드<input id="fPronunciationRespelling" placeholder="예: 컨살러데이트"></label><div class="hint">미국식 발음을 한글로 가깝게 적어 IPA 발음기호 아래에 표시합니다. 영어 소리를 완전히 똑같이 표현할 수는 없어요.</div><label>한국어 뜻<input id="fMeaning"></label><label>문맥 / 예문<textarea id="fContext"></textarea></label><label>예문 한국어 해석<textarea id="fContextKo"></textarea></label><label>메모<textarea id="fNote"></textarea></label><div class="hint">이미지는 기본 1장만 사용합니다. 2·3번은 여러 장을 쓰고 싶을 때만 입력하세요.</div><div class="image-editor-block"><div class="image-editor-title">이미지 1 <small>대표 이미지 · 기본</small></div><label>이미지 1 URL<input id="fImageUrl1" oninput="updateWordImagePreview(1)"></label><label>이미지 1 장면 설명<input id="fImageSense1" placeholder="예: 휴대폰에 몰두해 주변 상황을 전혀 눈치채지 못하는 장면"></label><div class="word-image-preview" id="wordImagePreview1"><img id="wordImagePreviewImg1" alt="단어 이미지 1 미리보기" onerror="this.parentElement.classList.remove('show')"></div></div><div class="image-editor-block"><div class="image-editor-title">이미지 2 <small>선택</small></div><label>이미지 2 URL<input id="fImageUrl2" oninput="updateWordImagePreview(2)"></label><label>이미지 2 장면 설명<input id="fImageSense2" placeholder="두 번째 이미지를 쓰는 이유 / 장면"></label><div class="word-image-preview" id="wordImagePreview2"><img id="wordImagePreviewImg2" alt="단어 이미지 2 미리보기" onerror="this.parentElement.classList.remove('show')"></div></div><div class="image-editor-block"><div class="image-editor-title">이미지 3 <small>선택</small></div><label>이미지 3 URL<input id="fImageUrl3" oninput="updateWordImagePreview(3)"></label><label>이미지 3 장면 설명<input id="fImageSense3" placeholder="세 번째 이미지를 쓰는 이유 / 장면"></label><div class="word-image-preview" id="wordImagePreview3"><img id="wordImagePreviewImg3" alt="단어 이미지 3 미리보기" onerror="this.parentElement.classList.remove('show')"></div></div><div class="hint">저장 시 이미지 1은 기존 imageUrl/imageSense에도 자동 반영되고, 비어 있지 않은 이미지 슬롯은 images[]에 함께 저장됩니다.</div><label>덱<select id="fDeck"></select></label></div><div class="modal-actions"><button class="btn" onclick="closeModal()">취소</button><button class="btn primary" id="cardSaveBtn" onclick="saveCard()">저장</button></div></div></div>
@@ -1205,9 +901,17 @@ body.server-saving .view:not(#settings){pointer-events:none}
 <script>
 const STORAGE_KEY='wordflow_v1', CLOUD_CONFIG_KEY='wordflow_supabase_config_v1', FSRS_PACKAGE_URL='https://cdn.jsdelivr.net/npm/ts-fsrs@5.4.1/+esm';
 const FSRS_CONFIG=Object.freeze({request_retention:.90,maximum_interval:36500,enable_fuzz:true,enable_short_term:true,learning_steps:['1m','10m'],relearning_steps:['10m']});
-const APP_VERSION='v84',APP_BUILD_DATE='2026-11-19';
-const WORDFLOW_RULES=Object.freeze({rulesVersion:'2026-11-19.6',architecture:{singleFileHtml:true,timeCapsuleExportFormat:'wordflow-timecapsule-v1',timeCapsuleIncludesOriginalSource:true,timeCapsuleRequiresLiveServer:true,timeCapsuleHasSha256Verifier:true,timeCapsuleIsReadOnly:true,timeCapsuleFullRestoreImplemented:false,backupUiPrimaryOnly:true,backupAdvancedCollapsedByDefault:true,desktopRevealedReviewTopAligned:true,desktopReviewTwoColumn:true,desktopSentenceReviewTwoColumn:true,sentenceListStudyButton:true,sentenceStudyReadOnly:true,sentenceStudyMinimalHeader:true,sentenceStudyNoRedundantMeta:true,homeMinimalExplanatoryText:true,wordHomeStatLabels:['남은 복습','오늘 완료','전체 단어','학습 시작한 단어'],wordDueCountFontDeltaPt:2,wordOtherCountFontDeltaPt:-1,homeHeadingPx:25,homeHeadingWeight:700,homeStreakHeading:'연속 학습',homeStreakHeadingColor:'var(--text)',listSorts:{tabs:['cards','sentences'],fields:['date','reps'],dateMeans:'createdAt',defaultDirection:'desc',singleToggleArrows:true,doesNotMutateFsrs:true},desktopReviewLeft:'image, word, pronunciation, examples',desktopReviewRight:'meaning and notes',mobileReviewRemainsVertical:true,reviewNumpadShortcutsPreserved:true,ttsStuckStateRecovery:true,ttsStartupWatchdogMs:6500,ttsStaleRequestRecoveryMs:8500,ttsPreserveNormalPlayback:true,desktopReviewUsesSpareHeight:true,reviewImagesKeepAspectRatio:true,reviewLongContentScrollable:true,storageKey:STORAGE_KEY,cloudConfigKey:CLOUD_CONFIG_KEY,cloudTable:'public.wordflow_state',wholePayloadSync:false,serverAuthoritative:true,syncDimsScreen:false,sidebarSyncAboveHome:true,backgroundSyncRevisionOnly:true,backgroundSyncEverySeconds:60,backgroundSyncNonBlocking:true,backgroundSyncFullFetchOnChangeOnly:true,backgroundSyncLocalMutationRaceGuard:true,brandSubtitleVisible:false,saveSuccessToast:false,saveProgressToast:false,saveFailureAndConflictNotices:true,unchangedRevisionSkipsRender:true,unchangedReviewCardPreservesDom:true,patchRpc:"wordflow_patch_v59",optimisticConcurrency:true,legacyClientWritesBlocked:true,recoveryStorage:'IndexedDB',recoveryLimit:20,legacyRecoveryMigrationVerified:true,localCacheIsOptional:true},explicitAddOnly:true,versionPolicy:'data/content changes normally do not bump app; code/UI/schema/behavior changes do',preserveUnknownJsonFields:true,vocabulary:{defaultForm:'lemma unless explicit inflection requested',ipa:'default for normal words/short expressions',pronunciationRespelling:{field:'pronunciationRespelling',defaultForNewCards:true,style:'Korean Hangul pronunciation approximation of American English, natural and compact, no English-letter respelling; IPA remains primary',display:'immediately below IPA in review/list/detail',separateFromIpa:true,doNotAutoFillOldCards:true},examples:{defaultCount:5,style:'native everyday conversational usage',priority:'frequent real-life situations and natural collocations',avoid:'stiff textbook wording, contrived scenarios, forced rare senses',respectActualRegister:true,naturalContractionsQuestionsAndReplies:true,naturalKoreanTranslations:true,englishSeparator:'real blank line',koreanAlignment:'one translation per example',literalBackslashNForbidden:true},preserveOnEdit:['id','due','fsrs','reps','interval','lapses','createdAt','review history','unknown fields','images'],deck:'English',noteFormatting:{preferredHeading:'핵심 뉘앙스:',legacyHeading:'핵심:',boldWholeParagraph:true,increment:'1pt',readOnlyRender:true,scopes:['review','memo detail'],escapesHtml:true}},images:{topPriority:'native-speaker first mental image for target taught sense',sourceLookupPolicy:'DEFAULT use a suitable existing internet image with a stable URL (e.g. Wikimedia Commons or Pexels). Do not autonomously generate for abstract expressions. Avoid Naver Dictionary/Open Dictionary PRO.',defaultAddCount:1,multipleImagesOnlyWhenExplicitlyRequested:false,polysemyDefaultCount:2,multipleImagesPolicy:'Use 2 for clearly distinct taught senses; use 3 only on explicit request or when 3 clearly separate taught senses need coverage',externalImageUrlsOnly:false,storedImagesRequireStableHttpsUrl:true,generatedImagesAllowed:true,generateWhenExplicitlyRequested:true,agentMayGenerateWhenPedagogicallyUseful:false,defaultUseExistingWebImages:true,generateOnlyOnSeparateExplicitUserRequest:true,priorGeneratedOriginalMayBeReusedWhenRequested:true,especiallyUsefulFor:'only contexts explicitly requested by user',noExtraConfirmationForClearImageTask:false,avoidUnnecessaryGeneration:true,generatedImageHostingRequiredBeforeDbWrite:true,temporaryGeneratedUrlsForbidden:true,generatedSourceLabel:'AI-generated (OpenAI)',honestFailureIfHostingUnavailable:true,defaultGenerationCountPerSense:1,useExactOriginalGeneratedAsset:true,neverSilentlyGenerateFallback:true,neverSubstituteManualSvgForGeneratedOutput:true,doNotGenerateExtraJustForHosting:true,secondGenerationOnlyWhenUserRequestsOrFirstUnsuitable:true,planningIncludesDurableHostingBeforeGeneration:true,preferMinimalTextInsideGeneratedImage:true,textInsideGeneratedImageNeverCategoricallyForbidden:true,textInsideGeneratedImageOnlyWhenNaturallyPresentOrGenuinelyHelpfulOrRequested:true,avoidForcedCaptionsAndSpeechBubbles:true,keepKoreanSenseCaptionOutsideImage:true,verifyDisplayedAndStoredAssetMatch:true,routineImageChangesDbOnly:true,routineImageMigrationsAllowed:false,imageChangesBumpAppVersion:false,anatomyPolicy:'Prefer identifiable real contextual photos, with visual markers when useful',legacyFields:['imageUrl','imageSource','imageSourceUrl','imageSense'],multiField:'images',multiShape:{url:'http/https image',source:'legacy metadata; not displayed',sourceUrl:'legacy metadata; not displayed',sense:'short Korean scene-intent caption displayed under image'},maxRendered:3,legacyPrimaryFallback:true,dedupeByUrl:true,mergeDuplicateMetadata:true,showSourceInUi:false,showSceneIntentCaption:true,visibleBeforeReveal:false,captionVisibleBeforeReveal:false,editorImageSlots:3,editorMirrorsFirstSlotToLegacy:true},dbWrites:{workflow:['discover Supabase tools if needed','live read and case-insensitive duplicate check','narrow JSONB write','re-query and verify','report verified result'],preserveWholePayloadAndUnknownFields:true,preserveSchedulingAndReviewHistory:true,verifyFields:['target content','card count','real line breaks','image metadata','due','reps','fsrs'],clearMutationRequestsNeedReconfirmation:false,doNotClaimUnavailableBeforeActualToolAttempt:true,reportActualToolErrors:true},review:{scheduler:'ts-fsrs@5.4.1 / FSRS 6',retention:.9,learningSteps:['1m','10m'],relearningSteps:['10m'],preserveV24InitialReadyWait:true},tts:{stableBaseline:'v28',postSpeechLockMs:500,noCancelRetryQueue:true},uiSync:{responsive:true,desktopReviewViewportFit:true,desktopReviewRevealFit:true,desktopReviewAdaptiveFill:true,mobileReviewLayoutPreserved:true,recentlyAddedCards:{pinMinutes:30,redDot:true},finishedHtmlDirectlyOnPatchRequest:true,editModalBackdropDismiss:false}});
-const WORDFLOW_PATCH_NOTES=Object.freeze({v84:'Add native date(createdAt)/reps sort dropdowns and single asc/desc arrow toggles in Cards and Sentences; newest first default, deterministic ties, recent added dots preserved without forcing pin; keep due column toggle and replace redundant due sort dropdown. UI only, no state/FSRS writes.',v83:'Match Home 연속 학습 title color to other headings (var(--text)); keep the 25px/700 font and do not affect muted stat labels or numerical content.',v82:'Set the Home h3 section headings to 25px and bold (700); rename streak label to 연속 학습 with matching 25px/700. Scope styles to Home, preserving stats and other UI.',v81:'Remove Home AI handoff rules tagline, streak/review description lines, word-review hero title/description, and due-count subcaption; use requested word stat labels and change only word stats numeric sizes (+2pt due count, -1pt other three). Preserve FSRS/progress, sentence stats, cloud/data.',v80:'Remove unnecessary sentence study subtitle and read-only/meta bar; start sentence notes directly with helpful learning content instead of [학습 주제] meta preambles. Preserve existing study split and all review/FSRS data.',v79:'Add a per-sentence read-only 학습하기 view showing Korean, full English answers, and note at once; redesign sentence review revealed state as desktop split panels (English left, notes right) with independent scrolling, mobile vertical layout, preserved hidden-before-reveal, FSRS ratings, and shortcuts. UI/code only; no data migration.',v78:'Repair Web Speech utterance start/end state deadlocks so mouse speaker and Num+ can recover. Resume when paused, 6.5s startup watchdog (failure finalizes before cancel event), explicit retry of 8.5s stale state, default English voice fallback and failure toast; keep normal single-flight/500ms lock, key repeat guard, FSRS and v77 read-only polling.',v77:'Use 60-second revision-only background checks, download payload only when revision changes, never block controls or show saving status for passive reads; abort delayed refresh if local edits, user, server revision or modals change. Keep existing initial/manual full sync and FSRS/RPC writes.',v76:'Use Korean Hangul phonetic guides in pronunciationRespelling for newly authored cards, with existing IPA unchanged. Update add/edit label and example. The six latest cards are separately updated in DB by user request; no automatic migration, TTS or FSRS changes.',v75:'Preserve IPA and add separate pronunciationRespelling as a readable English-letter guide below it in review/list/detail, plus its own editable field. New vocabulary authoring must supply both, while older cards without guide remain valid. No TTS, FSRS, syncing or data migration.',v74:'Desktop revealed vocabulary review is split into left image/word/examples and right meaning/note with wider shell and measured fit. Preserve pre-reveal/mobile vertical order, numpad 0/+ and 1-4, images hidden before reveal and all FSRS/cloud data.',v73:'Desktop revealed-review layout top aligns images and text, enlarges photos and typography, and allocates spare vertical space to photos. Keep image aspect ratio, prevent clipping of long notes via internal scrolling, leave mobile, FSRS and sync unchanged.',v72:'Core nuance vocabulary note paragraph is bold and +1pt in memo detail and review. Applies to existing 핵심 뉘앙스 and 핵심 sections; future notes use 핵심 뉘앙스. HTML-escaped display only, no FSRS/sync/data changes.',v71:'Backup UI simplification: prominent Wordflow 전체 백업 button; put capsule verifier, legacy JSON export, missing-card import and Wordflow rules under native collapsed 고급 기능. Backup/FSRS/sync logic unchanged.',v70:'Add an independent Time Capsule JSON export: live server payload, original deployed HTML, AI handoff, rules, patch notes, recovery guide and SHA-256 verification. Include a read-only file checker, keep legacy lightweight JSON export, and do not introduce an automatic whole-data restore or change FSRS/sync.',v69:'Move desktop sidebar server status to immediately before Home; remove the old English tagline under Wordflow. No sync, server, data or mobile behavior changes.',v68:'Default to web-sourced vocabulary images for all new image tasks; prohibit unsolicited AI image generation even for abstract phrases. Only generate when the user separately asks, and reuse existing generated originals without regenerating.',v67:'Fix browser storage quota causing false server failures. Keep full recovery snapshots in IndexedDB (rolling 20), copy existing localStorage snapshots before removing them, stop adding a snapshot on every page load, and treat full local cache as nonfatal while cloud data stays authoritative.',v66:'Image policy update: generate a single image and save that identical original rather than creating an additional SVG or alternate rendering. Prefer few/no words inside generated images, while permitting genuinely useful scene text. Align embedded handoff and Korean rules viewer. No app behavior change.',v65:'Update image authoring policy in embedded handoff, WORDFLOW_RULES and Korean rules viewer: allow user-requested or agent-chosen AI-generated images when teaching benefit warrants it, while requiring durable hosted URLs, accurate metadata and narrow verified DB-only image changes. No generation UI or sync/FSRS behavior change.',v64:'Polish vocabulary list: fixed control widths, horizontal example/note buttons, consistent counts/actions, compact toolbar and responsive mobile cards.',v63:'Fix sentence list: reserve widths for answer, note, review count and actions; keep headings/buttons horizontal; use stacked mobile rows.',v62:'Add read-only Wordflow rules dialog in Data settings: Korean summary, canonical handoff, structured rules and patch notes.',rules20260927:'Require 5 realistic everyday native-usage examples with common contexts, natural collocations and conversational phrasing; preserve actual register. Handoff/rules update only.',v61:'Remove routine save success/progress toasts; retain immediate server writes, passive sync status, failure and conflict notices.',v60:'Remove sync-time dimming and redundant review rendering; preserve unchanged review DOM and completed queue position; retain immediate saves, notifications and conflict protection.',v19:'Unified vocabulary deck to English while preserving FSRS.',v24:'Fixed initial review race by waiting for FSRS/cloud init.',v28:'Stable TTS playback lock; no cancel/retry queue; 500ms post-speech lock.',v32:'Reverted vocabulary red highlights; sentence red highlights retained.',v33:'Added image-first learning tab, no FSRS.',v36:'Vocabulary URL image fields and pre-reveal image hints.',v40:'Long edit modal scroll fix.',v41:'UI version derives from APP_VERSION.',v42:'Full image preview in editor.',v43:'Recently-added vocab pinned 30m.',v44:'Recent card red dot.',v45:'Render up to 3 related images from images[] with legacy primary fallback/dedupe; desktop gallery/mobile swipe; editor preserves images[].',v46:"One-time targeted migration refreshes the provocative card's related images with clearer examples and sense labels; migrated cloud payloads are marked dirty for re-sync.",v47:'Image UI now hides source/source links and shows only short scene-intent captions; review captions reveal with the answer; duplicate legacy/images URLs merge caption metadata; editor source fields removed.',v48:'Desktop vocabulary review now auto-compacts to viewport height: smaller adaptive image/padding/type/spacing on PC while mobile layout stays unchanged.',v49:'Vocabulary review removes the desktop review heading/subtitle to reclaim vertical space; revealed answers compact further and the flashcard becomes viewport-bounded with internal overflow so long meanings/notes never spill below the screen.',v50:'Desktop vocabulary review measures actual card content and uses spare vertical room to enlarge images, word text, examples and revealed answer text; long cards fall back to the compact viewport-safe layout.',v51:'Vocabulary editor exposes three image URL + scene-caption slots; slot 1 mirrors to legacy primary fields; default image authoring count is one unless the user explicitly requests multiple images.',v52:'Vocabulary add/edit modal ignores clicks on the dimmed backdrop so accidental outside clicks cannot discard in-progress edits; exit remains explicit via Cancel or Save.',v53:'Image authoring now defaults to 1 image, but clearly split polysemous words default to 2 intuitive images; added a targeted calf migration replacing the sketch-like leg image with an obvious real calf photo and adding a calf-animal photo.',v54:'Mandatory Wordflow DB-write completion gate: explicit data mutations must proceed through Supabase discovery, live read, narrow write, and re-query verification before any final response.',v55:'Temporary augment-image migration build, superseded by v56.',v56:'Handoff hardening: external URL images only, never generated; routine image data changes never bump HTML or use migrations; clear DB mutations execute without re-confirmation; anatomy/body-part images prioritize identifiable real photos and visual markers.',v57:'Vocabulary review images are hidden before answer reveal and become visible only after reveal; detail-modal images remain unchanged.',v59:'Server-first sync with version-checked JSON patches, blocked legacy writes, private server history, foreground refresh and recovery-only local drafts.',v58:'Align WORDFLOW_RULES with current handoff: post-reveal images, distinct-sense image counts, external URL and DB-only image workflow, and verified narrow DB writes. Runtime behavior unchanged.'});
+const APP_VERSION='v85',APP_BUILD_DATE='2026-12-02';
+const WORDFLOW_RULES=Object.freeze({rulesVersion:'2026-12-02.1',maintainer:'Claude',
+architecture:{singleFileHtml:true,hosting:'GitHub Pages dyj04090-design/WORKFLOW main',builtInServerConfig:true,serverAuthoritative:true,patchRpc:'wordflow_patch_v59',revisionPollSeconds:60,timeCapsuleExportFormat:'wordflow-timecapsule-v1',timeCapsuleFullRestoreImplemented:false},
+dataWrites:{executeClearRequestsWithoutReconfirm:true,readWriteVerify:true,guardWithRevision:true,bumpRevisionOnDirectWrite:true,realNewlinesOnly:true,preserveUnknownFields:true,contentChangesBumpAppVersion:false},
+vocabulary:{duplicateCheckCaseInsensitive:true,examples:5,examplesStyle:'natural everyday American English',fields:['word','meaning','pronunciation(IPA)','pronunciationRespelling(Hangul)','context','contextKo','note','images'],noteCoreNuanceLabel:'핵심 뉘앙스:',defaultDeck:'English'},
+sentences:{direction:'ko->en',highlight:'**span** rendered red',noTopicPreambleInNotes:true},
+images:{defaultCount:1,splitSenseCount:2,max:3,source:'existing stable public image',aiGenerationOnlyWhenExplicitlyRequested:true,generateOnce:true,koreanSceneCaption:true,noTemporaryUrls:true,hiddenBeforeReveal:true},
+fsrs:{package:'ts-fsrs@5.4.1',version:6,requestRetention:.9,maximumInterval:36500,enableFuzz:true,learningSteps:['1m','10m'],relearningSteps:['10m'],gradeFromRating:'rating+1',neverRecomputeExistingDue:true},
+tts:{singleUtterance:true,postSpeechLockMs:500,cancelOnlyWhenStuck:true},
+ui:{theme:'calm dark, teal accent (v85)',homeMistakeRanking:true,desktopReviewTwoColumn:true,sentenceStudyReadOnly:true,editorBackdropDoesNotClose:true,learnTabNoFsrs:true,silentSaves:true}});
+const WORDFLOW_PATCH_NOTES=Object.freeze({v85:'Claude handoff release. Calm dark design layer (teal accent, flat cards, Pretendard), new Home (date, streak chip, word/sentence tiles with progress, 오답 명예의 전당 top-10 most-missed ranking from rating-0 review logs with word/sentence toggle, word summary modal), built-in Supabase URL + publishable key so new devices only need email/password (custom server under 고급), logged-in panel hides login inputs, sidebar version label replaces stale local-save text, Korean deck labels, rating colour bars. Spec/WORDFLOW_RULES/CLAUDE.md rewritten for Claude. No FSRS, sync or data-format changes.',v84:'Add native date(createdAt)/reps sort dropdowns and single asc/desc arrow toggles in Cards and Sentences; newest first default, deterministic ties, recent added dots preserved without forcing pin; keep due column toggle and replace redundant due sort dropdown. UI only, no state/FSRS writes.',v83:'Match Home 연속 학습 title color to other headings (var(--text)); keep the 25px/700 font and do not affect muted stat labels or numerical content.',v82:'Set the Home h3 section headings to 25px and bold (700); rename streak label to 연속 학습 with matching 25px/700. Scope styles to Home, preserving stats and other UI.',v81:'Remove Home AI handoff rules tagline, streak/review description lines, word-review hero title/description, and due-count subcaption; use requested word stat labels and change only word stats numeric sizes (+2pt due count, -1pt other three). Preserve FSRS/progress, sentence stats, cloud/data.',v80:'Remove unnecessary sentence study subtitle and read-only/meta bar; start sentence notes directly with helpful learning content instead of [학습 주제] meta preambles. Preserve existing study split and all review/FSRS data.',v79:'Add a per-sentence read-only 학습하기 view showing Korean, full English answers, and note at once; redesign sentence review revealed state as desktop split panels (English left, notes right) with independent scrolling, mobile vertical layout, preserved hidden-before-reveal, FSRS ratings, and shortcuts. UI/code only; no data migration.',v78:'Repair Web Speech utterance start/end state deadlocks so mouse speaker and Num+ can recover. Resume when paused, 6.5s startup watchdog (failure finalizes before cancel event), explicit retry of 8.5s stale state, default English voice fallback and failure toast; keep normal single-flight/500ms lock, key repeat guard, FSRS and v77 read-only polling.',v77:'Use 60-second revision-only background checks, download payload only when revision changes, never block controls or show saving status for passive reads; abort delayed refresh if local edits, user, server revision or modals change. Keep existing initial/manual full sync and FSRS/RPC writes.',v76:'Use Korean Hangul phonetic guides in pronunciationRespelling for newly authored cards, with existing IPA unchanged. Update add/edit label and example. The six latest cards are separately updated in DB by user request; no automatic migration, TTS or FSRS changes.',v75:'Preserve IPA and add separate pronunciationRespelling as a readable English-letter guide below it in review/list/detail, plus its own editable field. New vocabulary authoring must supply both, while older cards without guide remain valid. No TTS, FSRS, syncing or data migration.',v74:'Desktop revealed vocabulary review is split into left image/word/examples and right meaning/note with wider shell and measured fit. Preserve pre-reveal/mobile vertical order, numpad 0/+ and 1-4, images hidden before reveal and all FSRS/cloud data.',v73:'Desktop revealed-review layout top aligns images and text, enlarges photos and typography, and allocates spare vertical space to photos. Keep image aspect ratio, prevent clipping of long notes via internal scrolling, leave mobile, FSRS and sync unchanged.',v72:'Core nuance vocabulary note paragraph is bold and +1pt in memo detail and review. Applies to existing 핵심 뉘앙스 and 핵심 sections; future notes use 핵심 뉘앙스. HTML-escaped display only, no FSRS/sync/data changes.',v71:'Backup UI simplification: prominent Wordflow 전체 백업 button; put capsule verifier, legacy JSON export, missing-card import and Wordflow rules under native collapsed 고급 기능. Backup/FSRS/sync logic unchanged.',v70:'Add an independent Time Capsule JSON export: live server payload, original deployed HTML, AI handoff, rules, patch notes, recovery guide and SHA-256 verification. Include a read-only file checker, keep legacy lightweight JSON export, and do not introduce an automatic whole-data restore or change FSRS/sync.',v69:'Move desktop sidebar server status to immediately before Home; remove the old English tagline under Wordflow. No sync, server, data or mobile behavior changes.',v68:'Default to web-sourced vocabulary images for all new image tasks; prohibit unsolicited AI image generation even for abstract phrases. Only generate when the user separately asks, and reuse existing generated originals without regenerating.',v67:'Fix browser storage quota causing false server failures. Keep full recovery snapshots in IndexedDB (rolling 20), copy existing localStorage snapshots before removing them, stop adding a snapshot on every page load, and treat full local cache as nonfatal while cloud data stays authoritative.',v66:'Image policy update: generate a single image and save that identical original rather than creating an additional SVG or alternate rendering. Prefer few/no words inside generated images, while permitting genuinely useful scene text. Align embedded handoff and Korean rules viewer. No app behavior change.',v65:'Update image authoring policy in embedded handoff, WORDFLOW_RULES and Korean rules viewer: allow user-requested or agent-chosen AI-generated images when teaching benefit warrants it, while requiring durable hosted URLs, accurate metadata and narrow verified DB-only image changes. No generation UI or sync/FSRS behavior change.',v64:'Polish vocabulary list: fixed control widths, horizontal example/note buttons, consistent counts/actions, compact toolbar and responsive mobile cards.',v63:'Fix sentence list: reserve widths for answer, note, review count and actions; keep headings/buttons horizontal; use stacked mobile rows.',v62:'Add read-only Wordflow rules dialog in Data settings: Korean summary, canonical handoff, structured rules and patch notes.',rules20260927:'Require 5 realistic everyday native-usage examples with common contexts, natural collocations and conversational phrasing; preserve actual register. Handoff/rules update only.',v61:'Remove routine save success/progress toasts; retain immediate server writes, passive sync status, failure and conflict notices.',v60:'Remove sync-time dimming and redundant review rendering; preserve unchanged review DOM and completed queue position; retain immediate saves, notifications and conflict protection.',v19:'Unified vocabulary deck to English while preserving FSRS.',v24:'Fixed initial review race by waiting for FSRS/cloud init.',v28:'Stable TTS playback lock; no cancel/retry queue; 500ms post-speech lock.',v32:'Reverted vocabulary red highlights; sentence red highlights retained.',v33:'Added image-first learning tab, no FSRS.',v36:'Vocabulary URL image fields and pre-reveal image hints.',v40:'Long edit modal scroll fix.',v41:'UI version derives from APP_VERSION.',v42:'Full image preview in editor.',v43:'Recently-added vocab pinned 30m.',v44:'Recent card red dot.',v45:'Render up to 3 related images from images[] with legacy primary fallback/dedupe; desktop gallery/mobile swipe; editor preserves images[].',v46:"One-time targeted migration refreshes the provocative card's related images with clearer examples and sense labels; migrated cloud payloads are marked dirty for re-sync.",v47:'Image UI now hides source/source links and shows only short scene-intent captions; review captions reveal with the answer; duplicate legacy/images URLs merge caption metadata; editor source fields removed.',v48:'Desktop vocabulary review now auto-compacts to viewport height: smaller adaptive image/padding/type/spacing on PC while mobile layout stays unchanged.',v49:'Vocabulary review removes the desktop review heading/subtitle to reclaim vertical space; revealed answers compact further and the flashcard becomes viewport-bounded with internal overflow so long meanings/notes never spill below the screen.',v50:'Desktop vocabulary review measures actual card content and uses spare vertical room to enlarge images, word text, examples and revealed answer text; long cards fall back to the compact viewport-safe layout.',v51:'Vocabulary editor exposes three image URL + scene-caption slots; slot 1 mirrors to legacy primary fields; default image authoring count is one unless the user explicitly requests multiple images.',v52:'Vocabulary add/edit modal ignores clicks on the dimmed backdrop so accidental outside clicks cannot discard in-progress edits; exit remains explicit via Cancel or Save.',v53:'Image authoring now defaults to 1 image, but clearly split polysemous words default to 2 intuitive images; added a targeted calf migration replacing the sketch-like leg image with an obvious real calf photo and adding a calf-animal photo.',v54:'Mandatory Wordflow DB-write completion gate: explicit data mutations must proceed through Supabase discovery, live read, narrow write, and re-query verification before any final response.',v55:'Temporary augment-image migration build, superseded by v56.',v56:'Handoff hardening: external URL images only, never generated; routine image data changes never bump HTML or use migrations; clear DB mutations execute without re-confirmation; anatomy/body-part images prioritize identifiable real photos and visual markers.',v57:'Vocabulary review images are hidden before answer reveal and become visible only after reveal; detail-modal images remain unchanged.',v59:'Server-first sync with version-checked JSON patches, blocked legacy writes, private server history, foreground refresh and recovery-only local drafts.',v58:'Align WORDFLOW_RULES with current handoff: post-reveal images, distinct-sense image counts, external URL and DB-only image workflow, and verified narrow DB writes. Runtime behavior unchanged.'});
 document.querySelectorAll('[data-app-version]').forEach(el=>el.textContent=APP_VERSION);document.getElementById('buildDateLabel').textContent=APP_BUILD_DATE;
 const LEARNING_CATEGORIES=Object.freeze([{id:'action',name:'동작',icon:'🏃',desc:'몸짓 · 자세 · 움직임'},{id:'body',name:'신체',icon:'🧍',desc:'얼굴 · 손 · 다리 · 세부 부위'},{id:'taste',name:'맛',icon:'🍋',desc:'맛 · 향 · 음식의 느낌'},{id:'color',name:'색깔',icon:'🎨',desc:'색 이름 · 비슷한 색의 차이'}]);
 const localDateKey=value=>{const d=value?new Date(value):new Date();return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`},todayKey=()=>localDateKey();
@@ -1252,8 +956,41 @@ async function initFsrs(){try{fsrsLib=await import(FSRS_PACKAGE_URL);fsrsSchedul
 function save(options={}){if(!canChange()){archiveLocal(state,'저장하지 못한 변경');if(serverBase){state=structuredClone(serverBase);renderAll()}return;}cloudLocalMutationSeq++;if(!state.syncMeta)state.syncMeta={dirty:false,lastSyncedAt:null,userId:null};if(options.markDirty!==false)state.syncMeta.dirty=true;cacheLocalState();renderAll();if(cloudUser&&options.cloud!==false)scheduleCloudPush()}
 const dueTime=v=>{const t=new Date(v).getTime();return Number.isFinite(t)?t:0},dueCards=()=>state.cards.filter(c=>dueTime(c.due)<=Date.now()),dueSentences=()=>state.sentences.filter(c=>dueTime(c.due)<=Date.now());function reviewedCardIdsToday(){const t=todayKey();return new Set(state.reviews.filter(r=>localDateKey(r.date)===t).map(r=>r.cardId))}function reviewedSentenceIdsToday(){const t=todayKey();return new Set(state.sentenceReviews.filter(r=>localDateKey(r.date)===t).map(r=>r.sentenceId))}function fmtDate(iso){const d=new Date(iso),n=new Date();n.setHours(0,0,0,0);d.setHours(0,0,0,0);const diff=Math.round((d-n)/86400000);return diff<=0?'오늘':diff===1?'내일':`${diff}일 후`}
 function switchView(id){document.querySelectorAll('.view').forEach(v=>v.classList.toggle('active',v.id===id));const nav=(id==='sentenceReview'||id==='sentenceStudy')?'sentences':id;document.querySelectorAll('[data-view]').forEach(b=>b.classList.toggle('active',b.dataset.view===nav));if(id==='cards')renderCards();if(id==='learn')renderLearning();if(id==='sentences')renderSentences()}document.querySelectorAll('[data-view]').forEach(b=>b.addEventListener('click',()=>switchView(b.dataset.view)));
-function renderAll(){const due=dueCards(),done=reviewedCardIdsToday().size;document.getElementById('schedulerBadge').textContent=fsrsReady?'FSRS 6 · Anki 기본 · 기억률 90%':fsrsLoadError?'FSRS 로드 실패':'FSRS · 불러오는 중';document.getElementById('dueCount').textContent=due.length;document.getElementById('wordDoneHomeCount').textContent=done;document.getElementById('totalCount').textContent=state.cards.length;document.getElementById('learnedCount').textContent=state.cards.filter(c=>(c.reps||0)>0).length;document.getElementById('streakNum').textContent=state.streak?.count||0;const total=done+due.length;document.getElementById('dayProgress').style.width=total?`${Math.round(done/total*100)}%`:'100%';const sd=dueSentences();document.getElementById('sentenceDueHomeCount').textContent=sd.length;document.getElementById('sentenceDoneHomeCount').textContent=reviewedSentenceIdsToday().size;document.getElementById('sentenceTotalHomeCount').textContent=state.sentences.length;document.getElementById('sentenceLearnedHomeCount').textContent=state.sentences.filter(x=>(x.reps||0)>0).length;renderDeckSummary();renderDeckFilter();renderCards();renderLearning();renderSentences();if(document.getElementById('sentenceStudy')?.classList.contains('active'))renderSentenceStudy();if(!serverReady){for(const id of ['dueCount','totalCount','wordDoneHomeCount','learnedCount'])document.getElementById(id).textContent='—'}}
-function renderDeckSummary(){const el=document.getElementById('deckSummary');el.innerHTML=state.decks.map(name=>{const cards=state.cards.filter(c=>c.deck===name),due=cards.filter(c=>dueTime(c.due)<=Date.now()).length;return `<div class="deck-row"><div><div class="deck-name">${esc(name)}</div><div class="deck-meta">${cards.length} cards</div></div><div class="pill">${due} due</div><div class="pill">${cards.length?Math.round(cards.reduce((s,c)=>s+(c.reps||0),0)/cards.length):0} avg reps</div><button class="btn" onclick="reviewDeck('${jsEsc(name)}')">복습</button></div>`}).join('')}
+function renderAll(){const due=dueCards(),done=reviewedCardIdsToday().size;document.getElementById('schedulerBadge').textContent=fsrsReady?'FSRS 6 · Anki 기본 · 기억률 90%':fsrsLoadError?'FSRS 로드 실패':'FSRS · 불러오는 중';document.getElementById('dueCount').textContent=due.length;document.getElementById('wordDoneHomeCount').textContent=done;document.getElementById('totalCount').textContent=state.cards.length;document.getElementById('learnedCount').textContent=state.cards.filter(c=>(c.reps||0)>0).length;document.getElementById('streakNum').textContent=state.streak?.count||0;const total=done+due.length;document.getElementById('dayProgress').style.width=total?`${Math.round(done/total*100)}%`:'100%';const sd=dueSentences();document.getElementById('sentenceDueHomeCount').textContent=sd.length;document.getElementById('sentenceDoneHomeCount').textContent=reviewedSentenceIdsToday().size;document.getElementById('sentenceTotalHomeCount').textContent=state.sentences.length;document.getElementById('sentenceLearnedHomeCount').textContent=state.sentences.filter(x=>(x.reps||0)>0).length;renderHomeExtras(due.length,done,sd.length);renderDeckSummary();renderDeckFilter();renderCards();renderLearning();renderSentences();if(document.getElementById('sentenceStudy')?.classList.contains('active'))renderSentenceStudy();if(!serverReady){for(const id of ['dueCount','totalCount','wordDoneHomeCount','learnedCount'])document.getElementById(id).textContent='—'}}
+
+// ---- v85 home extras: date label, sentence progress, most-missed ranking ----
+let hallMode='cards';
+function setHallMode(m){hallMode=m;document.querySelectorAll('[data-hall]').forEach(b=>b.classList.toggle('on',b.dataset.hall===m));renderMistakeRank()}
+function renderHomeExtras(dueN,doneN,sentDueN){
+ const d=document.getElementById('homeDateLabel');if(d)d.textContent=new Date().toLocaleDateString('ko-KR',{month:'long',day:'numeric',weekday:'long'});
+ const sDone=reviewedSentenceIdsToday().size,sTotal=sDone+sentDueN,sp=document.getElementById('sentenceDayProgress');if(sp)sp.style.width=sTotal?`${Math.round(sDone/sTotal*100)}%`:'100%';
+ document.getElementById('wordTileBig')?.classList.toggle('done',serverReady&&dueN===0);
+ document.getElementById('sentenceTileBig')?.classList.toggle('done',serverReady&&sentDueN===0);
+ renderMistakeRank();
+}
+function mistakeRanking(kind){
+ const isCard=kind==='cards',log=isCard?(state.reviews||[]):(state.sentenceReviews||[]),key=isCard?'cardId':'sentenceId',items=isCard?state.cards:state.sentences,byId=new Map(items.map(x=>[x.id,x])),agg=new Map();
+ for(const r of log){const id=r[key];if(!byId.has(id))continue;const a=agg.get(id)||{wrong:0,total:0,last:''};a.total++;if(Number(r.rating)===0){a.wrong++;if(String(r.date)>a.last)a.last=String(r.date)}agg.set(id,a)}
+ return [...agg.entries()].filter(([,a])=>a.wrong>0).map(([id,a])=>({item:byId.get(id),...a})).sort((x,y)=>y.wrong-x.wrong||(y.wrong/y.total)-(x.wrong/x.total)||y.last.localeCompare(x.last)).slice(0,10);
+}
+function renderMistakeRank(){
+ const el=document.getElementById('mistakeRank');if(!el)return;
+ if(!serverReady){el.innerHTML='<div class="hall-empty">로그인하면 순위가 나타나요.</div>';return}
+ const isCard=hallMode==='cards',rows=mistakeRanking(hallMode);
+ if(!rows.length){el.innerHTML=`<div class="hall-empty">아직 ‘전혀 모르겠음’을 누른 ${isCard?'단어':'문장'}가 없어요. 대단해요!</div>`;return}
+ const title=x=>isCard?x.word:x.korean,sub=x=>isCard?(x.meaning||''):String((x.answers||[])[0]||'').replace(/\*\*/g,''),open=x=>isCard?`openWordSummary('${jsEsc(x.id)}')`:`openSentenceStudy('${jsEsc(x.id)}')`,medals=['🥇','🥈','🥉'],max=rows[0].wrong;
+ const podium=rows.slice(0,3).map((r,i)=>`<button class="podium r${i+1}" onclick="${open(r.item)}"><span class="medal">${medals[i]}</span><span class="w">${esc(title(r.item))}</span><span class="m">${esc(sub(r.item))}</span><span class="cnt">${r.wrong}번 틀림 <span class="tot" style="color:var(--faint);font-weight:500">/ 복습 ${r.total}회</span></span></button>`).join('');
+ const rest=rows.slice(3).map((r,i)=>`<button class="hall-row" onclick="${open(r.item)}"><span class="rk">${i+4}</span><span class="w">${esc(title(r.item))}</span><span class="m">${esc(sub(r.item))}</span><span class="hall-bar"><i style="width:${Math.round(r.wrong/max*100)}%"></i></span><span class="cnt">${r.wrong}번</span></button>`).join('');
+ el.innerHTML=`<div class="hall-podium">${podium}</div>${rest?`<div class="hall-list">${rest}</div>`:''}<div class="hall-foot">${isCard?'단어':'문장'}을 누르면 자세히 볼 수 있어요. 순위 보기는 복습 일정에 영향을 주지 않아요.</div>`;
+}
+function openWordSummary(id){
+ const c=state.cards.find(x=>x.id===id);if(!c)return;
+ document.getElementById('detailModalTitle').textContent=c.word;
+ document.getElementById('detailModalWord').textContent=[c.pronunciation,c.pronunciationRespelling].filter(Boolean).join('  ·  ');
+ document.getElementById('detailModalContent').innerHTML=wordImageMarkup(c,{detail:true})+`<div class="word-summary-meaning">${esc(c.meaning||'')}</div>`+(c.context?`<div class="word-summary-section"><h4>예문</h4>${formatExampleContext(c.context,c.word,c.contextKo)}</div>`:'')+(c.note?`<div class="word-summary-section"><h4>메모</h4><div style="white-space:pre-wrap">${formatWordNote(c.note)}</div></div>`:'');
+ document.getElementById('detailModalBackdrop').classList.add('show');
+}
+function renderDeckSummary(){const el=document.getElementById('deckSummary');el.innerHTML=state.decks.map(name=>{const cards=state.cards.filter(c=>c.deck===name),due=cards.filter(c=>dueTime(c.due)<=Date.now()).length;return `<div class="deck-row"><div><div class="deck-name">${esc(name)}</div><div class="deck-meta">단어 ${cards.length}개</div></div><div class="pill">복습 ${due}개</div><div class="pill">평균 ${cards.length?Math.round(cards.reduce((s,c)=>s+(c.reps||0),0)/cards.length):0}회</div><button class="btn" onclick="reviewDeck('${jsEsc(name)}')">복습</button></div>`}).join('')}
 function renderDeckFilter(){const decks=[...new Set(state.decks)].sort(),sel=document.getElementById('deckFilter'),add=document.getElementById('fDeck');if(sel){const cur=sel.value;sel.innerHTML='<option value="all">모든 덱</option>'+decks.map(d=>`<option>${esc(d)}</option>`).join('');if([...sel.options].some(o=>o.value===cur))sel.value=cur}if(add){const cur=add.value;add.innerHTML=decks.map(d=>`<option>${esc(d)}</option>`).join('');if([...add.options].some(o=>o.value===cur))add.value=cur}}
 const RECENT_CARD_PIN_MS=30*60*1000;function isRecentlyAddedCard(c){const t=new Date(c?.createdAt||0).getTime(),age=Date.now()-t;return t&&age>=0&&age<=RECENT_CARD_PIN_MS}
 /* v84: display-only sorting; never mutate state.cards or state.sentences. */
@@ -1416,7 +1153,8 @@ function revealSentenceAnswer(){
 }
 async function rateSentence(rating){if(!canChange())return;if(!(await ensureFsrsReady()))return;const x=sentenceQueue[sentenceCurrentIndex],live=state.sentences.find(v=>v.id===x?.id);if(!live)return;const now=new Date(),f=hydrateFsrsCard(live)||fsrsLib.createEmptyCard(new Date(live.createdAt||now)),result=fsrsScheduler.next(f,now,fsrsGradeFromWordflow(rating));mirrorFsrsToWordflow(live,result.card);state.sentenceReviews.push({sentenceId:live.id,date:now.toISOString(),rating,interval:live.interval,scheduler:'FSRS-6',stability:live.fsrs.stability,difficulty:live.fsrs.difficulty,lapses:live.fsrs.lapses,state:live.fsrs.state});updateStreak();sentenceCurrentIndex++;save();renderSentenceReview()}
 const WORDFLOW_SQL='';
-function getCloudConfig(){try{return JSON.parse(localStorage.getItem(CLOUD_CONFIG_KEY))||{}}catch{return {}}}function setSyncStatus(kind,text){for(const id of ['syncDot','sideSyncDot']){const e=document.getElementById(id);if(e)e.className=`sync-dot ${kind||'err'}`}for(const id of ['syncStatusText','sideSyncText']){const e=document.getElementById(id);if(e)e.textContent=text}}function updateCloudUI(){document.getElementById('syncAccount').textContent=cloudUser?.email||'';document.getElementById('logoutBtn').style.display=cloudUser?'inline-block':'none';document.getElementById('syncNowBtn').style.display=cloudUser?'inline-block':'none'}function loadCloudConfigUI(){const c=getCloudConfig();document.getElementById('sbUrl').value=c.url||'';document.getElementById('sbKey').value=c.key||''}
+const DEFAULT_CLOUD_CONFIG=Object.freeze({url:'https://agxzuzgqznslwzfeooul.supabase.co',key:'sb_publishable_ftayVygzpYBZ8g6L7-ja4g_Iy5cWhBt'});
+function getCloudConfig(){let c={};try{c=JSON.parse(localStorage.getItem(CLOUD_CONFIG_KEY))||{}}catch{}return (c.url&&c.key)?c:{...DEFAULT_CLOUD_CONFIG}}function setSyncStatus(kind,text){for(const id of ['syncDot','sideSyncDot']){const e=document.getElementById(id);if(e)e.className=`sync-dot ${kind||'err'}`}for(const id of ['syncStatusText','sideSyncText']){const e=document.getElementById(id);if(e)e.textContent=text}}function updateCloudUI(){const ap=document.getElementById('authPanelTitle');if(ap){ap.textContent=cloudUser?'로그인됨':'로그인';ap.closest('.sync-panel')?.classList.toggle('logged-in',!!cloudUser)}document.getElementById('syncAccount').textContent=cloudUser?.email||'';document.getElementById('logoutBtn').style.display=cloudUser?'inline-block':'none';document.getElementById('syncNowBtn').style.display=cloudUser?'inline-block':'none'}function loadCloudConfigUI(){let c={};try{c=JSON.parse(localStorage.getItem(CLOUD_CONFIG_KEY))||{}}catch{}document.getElementById('sbUrl').value=c.url||'';document.getElementById('sbKey').value=c.key||''}
 async function initCloud(){loadCloudConfigUI();const c=getCloudConfig();if(!c.url||!c.key){setSyncStatus('err','클라우드 연결 전');return}if(!window.supabase?.createClient){setSyncStatus('err','Supabase 라이브러리 로드 실패');return}try{cloudClient=window.supabase.createClient(c.url,c.key,{auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:true}});const {data,error}=await cloudClient.auth.getSession();if(error)throw error;cloudUser=data.session?.user||null;updateCloudUI();if(cloudUser)await syncAfterLogin();else setSyncStatus('err','연결됨 · 로그인 필요');cloudClient.auth.onAuthStateChange((_e,s)=>{const prev=cloudUser?.id;cloudUser=s?.user||null;updateCloudUI();if(prev!==cloudUser?.id){serverReady=false;serverBase=null;state=structuredClone(seed);renderAll();if(cloudUser)setTimeout(()=>syncAfterLogin(),0)}})}catch(e){console.error(e);setSyncStatus('err','클라우드 연결 실패')}}async function saveCloudConfig(){const url=document.getElementById('sbUrl').value.trim().replace(/\/$/,''),key=document.getElementById('sbKey').value.trim();if(!url||!key)return;localStorage.setItem(CLOUD_CONFIG_KEY,JSON.stringify({url,key}));cloudClient=null;cloudUser=null;await initCloud()}async function copySetupSQL(){try{await navigator.clipboard.writeText(WORDFLOW_SQL);toast('설정 SQL을 복사했어요.')}catch{}}
 async function cloudSignUp(){if(!cloudClient)return;const email=document.getElementById('authEmail').value.trim(),password=document.getElementById('authPassword').value;if(!email||password.length<6)return;const {data,error}=await cloudClient.auth.signUp({email,password});if(error){toast(error.message);return}cloudUser=data.session?.user||null;updateCloudUI();if(data.session)await syncAfterLogin();else toast('인증 메일을 확인해주세요.')}async function cloudSignIn(){if(!cloudClient)return;const email=document.getElementById('authEmail').value.trim(),password=document.getElementById('authPassword').value;const {data,error}=await cloudClient.auth.signInWithPassword({email,password});if(error){toast(error.message);return}cloudUser=data.user;updateCloudUI();await syncAfterLogin()}async function cloudSignOut(){if(cloudClient)await cloudClient.auth.signOut();cloudUser=null;serverReady=false;serverBase=null;serverOwner=null;state=structuredClone(seed);queue=[];sentenceQueue=[];renderAll();updateCloudUI();setSyncStatus('err','연결됨 · 로그인 필요')}
 function applyCloudPayload(payload,updatedAt){if(!payload||!Array.isArray(payload.cards))throw new Error('Invalid cloud payload');const wordActive=document.getElementById('review')?.classList.contains('active')&&queue.length>0,sentenceActive=document.getElementById('sentenceReview')?.classList.contains('active')&&sentenceQueue.length>0,wordIds=queue.map(c=>c.id),sentenceIds=sentenceQueue.map(c=>c.id),wordId=queue[currentIndex]?.id,sentenceId=sentenceQueue[sentenceCurrentIndex]?.id,wordRevealed=document.getElementById('ratingButtons')?.style.display!=='none',sentenceRevealed=document.getElementById('sentenceRatingButtons')?.style.display!=='none';const priorWord=JSON.stringify(queue[currentIndex]??null),priorSentence=JSON.stringify(sentenceQueue[sentenceCurrentIndex]??null);state=payload;const migrated=migrateState();state.syncMeta={dirty:false,lastSyncedAt:updatedAt,userId:cloudUser.id};cacheLocalState();if(fsrsReady){migrateCardsToFsrs();migrateSentencesToFsrs()}if(wordActive){const m=new Map(state.cards.map(c=>[c.id,c]));queue=wordIds.map(id=>m.get(id)).filter(Boolean);currentIndex=wordId==null?queue.length:Math.max(0,queue.findIndex(c=>c.id===wordId))}else{queue=[];currentIndex=0}if(sentenceActive){const m=new Map(state.sentences.map(c=>[c.id,c]));sentenceQueue=sentenceIds.map(id=>m.get(id)).filter(Boolean);sentenceCurrentIndex=sentenceId==null?sentenceQueue.length:Math.max(0,sentenceQueue.findIndex(c=>c.id===sentenceId))}else{sentenceQueue=[];sentenceCurrentIndex=0}renderAll();if(wordActive&&priorWord!==JSON.stringify(queue[currentIndex]??null)){renderReview();if(wordRevealed&&queue[currentIndex])revealAnswer()}if(sentenceActive&&priorSentence!==JSON.stringify(sentenceQueue[sentenceCurrentIndex]??null)){renderSentenceReview();if(sentenceRevealed&&sentenceQueue[sentenceCurrentIndex])revealSentenceAnswer()}}
@@ -1799,10 +1537,10 @@ renderAll();void migrateLegacyRecoveries();fsrsInitPromise=initFsrs();cloudInitP
 <dialog id="wordflowRulesDialog" aria-labelledby="wordflowRulesTitle">
 <div class="rules-header"><h2 id="wordflowRulesTitle">Wordflow 규칙</h2><button class="btn" onclick="document.getElementById('wordflowRulesDialog').close()" autofocus>닫기</button></div>
 <div class="rules-content"><p id="wordflowRulesVersion" style="color:var(--muted)"></p>
-<h3>단어와 예문</h3><ul><li>추가를 요청한 단어·표현만 등록하고, 중복은 확인합니다.</li><li>새 단어에는 기존 IPA 발음기호와 그 아래에 한글로 소리를 가깝게 풀어 쓴 발음 가이드를 각각 저장합니다. 예: consolidate /kənˈsɑːlədeɪt/ → 컨살러데이트. 한글 표기는 근사치이므로 정확한 발음은 IPA와 음성으로 확인합니다. 기존 단어 중 새 가이드가 없는 카드는 그대로 둡니다.</li><li>한국어 뜻, 영어 예문 5개와 각각의 한국어 해석을 넣습니다.</li><li><strong>원어민이 실생활에서 흔히 쓰는 상황·말투·단어 조합을 최대한 살려 예문 5개를 만듭니다.</strong> 딱딱한 교과서식 문장이나 억지 상황은 피하고, 격식 있는 단어는 실제 쓰이는 격식에 맞춥니다.</li><li>메모에는 핵심 뉘앙스, 자주 쓰는 표현, 주의점과 비슷한 표현의 차이를 설명합니다. 앞으로 ‘핵심 뉘앙스:’ 문단은 제목과 내용 전체를 다른 메모보다 1pt 크게, 굵게 표시합니다. 기존 ‘핵심:’ 문단도 동일하게 적용하며 데이터 원문을 변경하지 않습니다.</li></ul>
-<h3>이미지</h3><ul><li><strong>앞으로 단어장 이미지는 기존 인터넷 사진·일러스트 검색을 기본으로 합니다.</strong> 추상적인 표현도 마찬가지입니다. AI 이미지 생성은 사용자가 별도로 명확히 요청했을 때에만 허용되며 GPT의 임의 생성 판단은 더 이상 허용하지 않습니다. 이미 만들어 둔 이미지를 추가해 달라는 요청에는 원본 파일을 그대로 재사용합니다.</li><li><strong>이미지는 기본적으로 한 번만 생성하고, 그 결과물 원본 그대로 저장·등록합니다.</strong> 업로드가 어렵다는 이유로 다른 이미지나 SVG를 몰래 새로 제작하지 않습니다. 저장할 수 없으면 한계를 알립니다. 별개의 뜻을 의도적으로 여러 장 설명할 때는 기존 이미지 개수 규칙을 따릅니다.</li><li><strong>생성 이미지 내부의 글씨는 가급적 넣지 않습니다.</strong> 글씨를 읽어야 이해되는 억지 문구·말풍선·설명은 피합니다. 다만 실제 장면에 자연스러운 표지판·문서가 있거나 짧은 글자가 학습에 도움이 될 때, 또는 사용자가 요청하면 사용할 수 있으며 무조건 금지는 아닙니다.</li><li>불필요한 생성을 남발하지 않습니다. 생성 이미지를 단어장에 넣을 때는 임시 링크가 아닌 장기 보관 가능한 유효한 이미지 URL을 확인한 뒤 저장합니다.</li><li>기본 1장, 뚜렷하게 다른 뜻을 함께 배우면 2장, 필요한 경우 최대 3장을 사용합니다.</li><li>이미지 아래에는 한국어 장면 설명을 표시하고, 복습 중에는 정답 공개 후 보여줍니다.</li></ul>
-<h3>복습과 데이터 보호</h3><ul><li>PC 단어 복습은 정답 공개 후 두 칸으로 나뉩니다. 왼쪽에는 사진·단어·발음·예문 및 번역, 오른쪽에는 뜻·핵심 뉘앙스·메모가 표시됩니다. 가능한 한 한 화면에서 읽도록 크기를 맞추고, 내용이 아주 길면 잘리지 않도록 스크롤은 최후 수단으로 유지합니다. 공개 전 화면과 모바일은 기존 순서를 유지하며 텐키로 공개·발음·평가할 수 있습니다.</li><li>PC 복습에서 정답을 공개한 뒤에는 단어 카드 내용을 위에서부터 배치하고 사진과 예문·해석·메모 글씨를 더 크게 보여줍니다. 남는 화면 높이는 사진 확대에 활용하되 원본 비율을 지키고, 긴 메모는 카드 내부에서 스크롤할 수 있도록 유지합니다. 모바일 및 정답 공개 전 동작은 유지합니다.</li><li>복구 사본은 브라우저 IndexedDB에 최대 20개를 보관하고 오래된 사본부터 자동으로 정리합니다. 이전 로컬 복구 사본은 새 저장소로 안전하게 복사·확인한 후에만 정리합니다.</li><li>로컬 캐시 저장 공간이 부족해도 서버 데이터를 정상적으로 불러올 수 있으며, 서버 단어장과 복습 기록은 삭제하지 않습니다.</li><li>단어 내용 수정 시 기존 복습 기록과 다음 복습 일정은 보존합니다.</li><li>로그인 시 전체 단어장을 읽고, 이후 자동 동기화는 60초마다 변경 번호(revision)만 확인합니다. 서버 변경이 있을 때만 전체 데이터를 다시 받으며, 자동 조회 중에는 버튼·텐키 복습을 차단하거나 ‘저장 중’ 메시지를 띄우지 않습니다. 다른 기기에서 바뀐 내용을 받을 때도 로컬 저장·수정이 진행 중이면 덮어쓰지 않습니다. 탭을 다시 열거나 활성화할 때 가볍게 한 번 확인합니다.</li><li>변경한 항목만 즉시 서버에 저장하고 오래된 기기 데이터의 전체 덮어쓰기를 막습니다. 최초 로그인과 수동 서버 새로고침은 여전히 전체 자료를 불러옵니다.</li><li>복습 결과는 그때그때 저장하되, 일반 저장 알림은 띄우지 않습니다. 실패·충돌은 알립니다.</li><li>발음 스피커 버튼과 텐키 +는 동일한 영어 음성 재생 함수를 사용합니다. 음성 엔진이 일시 중지됐으면 재개하고, 시작·종료 신호가 멈추면 제한된 복구를 수행하며 실패 시 안내합니다. 평소에는 기존 500ms 재생 간격과 키 반복 입력 무시 규칙을 유지합니다.</li><li>JSON 내보내기는 현재 불러온 단어·문장·복습 기록과 진도를 포함합니다. ‘없는 카드 추가’는 전체 복습 기록 복원 기능이 아닙니다.</li></ul>
-<h3>문장 학습 · 복습</h3><ul><li>문장 메모에는 학습 주제 소개 문단이나 저장·검증 안내 문구를 넣지 않고, 핵심 표현·뉘앙스·예문 등 실질적인 학습 내용부터 작성합니다.</li><li>문장 목록의 학습하기 버튼은 선택한 문장의 한국어 원문·영어 정답·메모를 한 화면에 표시하며 복습 기록을 바꾸지 않습니다.</li><li>일반 문장 복습은 정답 공개 전 영어·메모를 숨기고, 공개한 뒤 PC에서는 영어 정답과 메모를 나란히 보여 줍니다. 긴 내용은 각 칸에서 따로 스크롤하며 모바일에서는 세로로 표시합니다.</li><li>기존 FSRS 평가와 Space/Num0, Num1–4 조작은 유지됩니다.</li></ul><h3>타임캡슐 백업 · 복구</h3><ul><li>데이터 화면에는 ‘Wordflow 전체 백업’ 버튼이 기본으로 보이고, 타임캡슐 파일 검사·기존 JSON·없는 카드 추가·Wordflow 규칙은 접힌 ‘고급 기능’ 메뉴에서 사용할 수 있습니다.</li><li>데이터 화면의 타임캡슐 백업은 서버의 최신 전체 학습 데이터와 배포된 HTML 원본, AI 인수인계서·규칙·패치노트·복구 설명서를 JSON 하나로 묶어 저장합니다.</li><li>파일의 코드·데이터 SHA-256 무결성 검사를 제공하며, 검사 기능은 읽기 전용입니다.</li><li>원본 HTML 및 서버를 읽을 수 없거나 버전이 불일치하면 불완전한 백업을 만들지 않습니다.</li><li>기존 단순 JSON 백업은 유지하지만, 기존의 ‘없는 카드 추가’는 전체 FSRS 이력 복원이 아닙니다. 새 서버로의 전체 복원은 별도 안전한 절차가 필요합니다.</li><li>사진 원본이나 비밀 인증 정보는 포함하지 않으며, 외부 이미지·라이브러리는 미래에 사용할 수 없을 수 있습니다.</li></ul><h3>유지보수</h3><p>내용 변경 후에는 실제 저장 결과를 확인합니다. 앱 기능 변경 시 버전과 패치노트를 함께 갱신합니다. 규칙을 수정할 때 이 요약도 함께 맞춥니다.</p>
+<h3>단어 추가</h3><ul><li>같은 단어가 이미 있는지(대소문자 무시) 먼저 확인하고, 있으면 새로 만들지 않고 기존 카드를 보강합니다.</li><li>뜻은 짧은 한국어로, 발음은 IPA 발음기호와 그 아래 한글 발음 가이드(예: consolidate → 컨살러데이트)를 함께 적습니다.</li><li>예문은 미국 원어민이 실제 일상에서 하는 말로 5개, 한국어 번역도 5줄 맞춰 넣습니다.</li><li>메모는 품사 → <b>핵심 뉘앙스</b> → 자주 쓰는 조합 → 비슷한 표현과 차이 → 주의·발음 순서로, 번역보다 쓰임새를 설명합니다.</li></ul>
+<h3>사진</h3><ul><li>원어민이 그 뜻을 보고 바로 떠올릴 실제 사진 1장이 기본입니다. 뜻이 둘로 확 갈리면 2장, 최대 3장.</li><li>인터넷의 오래 유지되는 공개 사진을 씁니다. AI 그림은 직접 요청했을 때만 만들고, 한 번 만든 그 파일을 그대로 씁니다.</li><li>사진 아래에는 어떤 장면인지 짧은 한국어 설명을 붙입니다. 복습할 때는 정답을 열어야 사진이 보입니다.</li></ul>
+<h3>문장</h3><ul><li>한국어를 보고 영어로 말하는 방향으로 복습합니다. **별표 두 개**로 감싼 부분은 빨간색으로 강조됩니다.</li><li>문장 메모는 [학습 주제] 같은 머리말 없이 핵심 표현·뉘앙스·예문부터 바로 씁니다.</li><li>‘학습하기’ 화면은 읽기 전용이라 복습 기록이 바뀌지 않습니다.</li></ul>
+<h3>복습 기록 보호</h3><ul><li>복습 일정은 FSRS 6(목표 기억률 90%)으로 계산하며, 설정을 바꿔도 기존 일정은 다시 계산하지 않습니다.</li><li>단어·사진·메모를 고칠 때 복습 횟수·다음 복습일·복습 기록은 절대 건드리지 않습니다.</li><li>서버가 기준입니다. 변경한 부분만 저장하고, 다른 기기에서 먼저 바뀌었으면 덮어쓰지 않고 최신 내용을 다시 불러옵니다.</li><li>‘오답 명예의 전당’은 복습 기록을 읽기만 합니다.</li></ul>
 <details><summary>전체 인수인계 원문 보기</summary><pre id="wordflowHandoffText"></pre></details>
 <details><summary>WORDFLOW_RULES 전체 보기</summary><pre id="wordflowRulesJson"></pre></details>
 <details><summary>버전별 패치노트 보기</summary><pre id="wordflowPatchText"></pre></details>
