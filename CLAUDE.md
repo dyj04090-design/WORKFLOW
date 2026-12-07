@@ -31,6 +31,8 @@ Talk to the owner in plain, simple Korean (no jargon).
 - New word cards follow spec §3–4: IPA + 한글 발음 가이드, 5 natural examples
   (blank line between), 5 aligned Korean lines, note with a `핵심 뉘앙스:` paragraph,
   one intuitive existing public image with a short Korean caption (spec §6).
+- The note must NOT describe the image (no `이미지:` line). The picture caption field already
+  covers it. Owner request, 2026-12-06: applies to all new notes from now on.
 - Sentence notes: no `[학습 주제]` preambles (spec §5).
 - Note tone: explanatory sentences (핵심 뉘앙스, 말투, 주의, 발음 설명…) in friendly polite Korean (해요체).
   Gloss/list lines (자주 쓰는 조합 etc.) stay plain. Applies to sentence notes too. No stiff 반말체 (~한다).
