@@ -1,6 +1,6 @@
 # Wordflow — Claude project guide
 
-> Updated 2026-12-10 (app v91). This repository is **public**: never commit
+> Updated 2026-12-13 (app v93). This repository is **public**: never commit
 > credentials, tokens, passwords, secret/service_role keys, private user data or
 > Supabase payload exports.
 
@@ -34,7 +34,8 @@ Talk to the owner in plain, simple Korean (no jargon).
 - The note must NOT describe the image (no `이미지:` line). The picture caption field already
   covers it. Owner request, 2026-12-06: applies to all new notes from now on.
 - Every new word card gets exactly one `studyCategory` (학습 tab topic, v91): action, body,
-  food, feeling, people, mind, talk, phrasal, society, science, money, things, or etc.
+  taste, food, feeling, people, mind, talk, phrasal, society, science, money, things, or etc.
+- "학습 탭에만" requests: add to `learningItems[]` (study-only, spec §3), NOT `cards[]`.
 - Sentence notes: no `[학습 주제]` preambles (spec §5).
 - Note tone: explanatory sentences (핵심 뉘앙스, 말투, 주의, 발음 설명…) in friendly polite Korean (해요체).
   Gloss/list lines (자주 쓰는 조합 etc.) stay plain. Applies to sentence notes too. No stiff 반말체 (~한다).
