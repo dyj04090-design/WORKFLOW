@@ -1,6 +1,6 @@
 # Wordflow — Claude project guide
 
-> Updated 2026-12-23 (app v97). This repository is **public**: never commit
+> Updated 2026-12-23 (app v98). This repository is **public**: never commit
 > credentials, tokens, passwords, secret/service_role keys, private user data or
 > Supabase payload exports.
 
