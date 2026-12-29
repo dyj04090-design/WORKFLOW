@@ -1,6 +1,6 @@
 # Wordflow — Claude project guide
 
-> Updated 2026-12-29 (app v102). This repository is **public**: never commit
+> Updated 2026-12-29 (app v103). This repository is **public**: never commit
 > credentials, tokens, passwords, secret/service_role keys, private user data or
 > Supabase payload exports.
 
@@ -37,6 +37,7 @@ Talk to the owner in plain, simple Korean (no jargon).
   taste, texture, food, feeling, people, mind, talk, phrasal, society, science, money, things, or etc.
 - "학습 탭에만" requests: add to `learningItems[]` (study-only, spec §3), NOT `cards[]`.
   Format: 2 examples + 2 Korean lines, note about 1-1.5 lines (해요체), no image.
+- 영상학습 data lives in `videos[]` (spec §3). Never commit transcripts to this repo.
 - Sentence notes: no `[학습 주제]` preambles (spec §5).
 - Note tone: explanatory sentences (핵심 뉘앙스, 말투, 주의, 발음 설명…) in friendly polite Korean (해요체).
   Gloss/list lines (자주 쓰는 조합 etc.) stay plain. Applies to sentence notes too. No stiff 반말체 (~한다).
